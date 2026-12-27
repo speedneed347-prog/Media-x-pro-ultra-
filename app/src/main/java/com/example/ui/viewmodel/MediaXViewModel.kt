@@ -10,9 +10,13 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.diagnostics.DeviceValidationRunner
+import com.example.core.diagnostics.DeviceValidationState
 import com.example.core.diagnostics.DiagnosticEngine
+import com.example.core.diagnostics.DiagnosticLogSanitizer
 import com.example.core.diagnostics.PlatformRuntimeDiagnostic
 import com.example.core.diagnostics.RuntimeCapabilitySnapshot
+import com.example.core.diagnostics.ValidationStatus
 import com.example.core.engine.EngineBootstrapManager
 import com.example.core.engine.EngineInstallOutcome
 import com.example.core.engine.ExternalEngineRecord
@@ -134,6 +138,9 @@ data class MediaXUiState(
     val externalEngines: List<ExternalEngineRecord> = emptyList(),
     val externalStorageBytes: Long = 0L,
     val installingOptionalEngineId: String? = null,
+    // Physical Device Validation Suite
+    val showDeviceValidation: Boolean = false,
+    val deviceValidation: DeviceValidationState = DeviceValidationState(),
 )
 
 class MediaXViewModel(application: Application) : AndroidViewModel(application) {
@@ -152,6 +159,7 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
     private val extractorService = MediaExtractorService(fileStore, http403Repair, authStore, platformDiagnostic, pythonBridge)
     private val downloadManager = MediaDownloadManager(application, fileStore, verifier, http403Repair, authStore, pythonBridge)
     private val bootstrapManager = EngineBootstrapManager(application, fileStore, verifier, pythonBridge = pythonBridge)
+    private val validationRunner = DeviceValidationRunner(application, fileStore, verifier, pythonBridge, bootstrapManager)
 
     private var downloadJob: Job? = null
     private val cancelDownloadReceiver = object : BroadcastReceiver() {
@@ -1490,5 +1498,179 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
     fun isRepairableReport(report: DiagnosticReportEntity): Boolean {
         return report.repairability == Repairability.AUTO_REPAIRABLE.name ||
             report.repairability == Repairability.CONFIRMATION_REQUIRED.name
+    }
+
+    // ---- Physical Android Device Validation Suite ----
+
+    fun openDeviceValidation() {
+        _uiState.update { it.copy(showDeviceValidation = true) }
+    }
+
+    fun closeDeviceValidation() {
+        _uiState.update { it.copy(showDeviceValidation = false) }
+    }
+
+    fun updateValidationTestUrl(url: String) {
+        _uiState.update { it.copy(deviceValidation = it.deviceValidation.copy(testMediaUrl = url)) }
+    }
+
+    fun setValidationUseForegroundService(enabled: Boolean) {
+        _uiState.update { it.copy(deviceValidation = it.deviceValidation.copy(useForegroundService = enabled)) }
+    }
+
+    fun runFullDeviceValidation() {
+        if (_uiState.value.deviceValidation.isRunningFullValidation) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    deviceValidation = it.deviceValidation.copy(
+                        isRunningFullValidation = true,
+                        statusBanner = "Executing real runtime & native binary probes…",
+                    ),
+                )
+            }
+            val outcome = validationRunner.runFullDeviceValidation()
+            val lastHealthy = if (outcome.allCorePassed) {
+                System.currentTimeMillis()
+            } else {
+                _uiState.value.lastSuccessfulHealthCheckMs
+            }
+            _uiState.update { state ->
+                state.copy(
+                    runtimeProbe = outcome.probe,
+                    runtimeCapabilities = platformDiagnostic.inspectCapabilities(outcome.probe),
+                    externalEngines = bootstrapManager.listEngineRecords(outcome.probe),
+                    externalStorageBytes = fileStore.externalStorageUsageBytes(),
+                    lastSuccessfulHealthCheckMs = lastHealthy,
+                    deviceValidation = state.deviceValidation.copy(
+                        isRunningFullValidation = false,
+                        checks = outcome.checks,
+                        lastValidationRunMs = System.currentTimeMillis(),
+                        statusBanner = if (outcome.allCorePassed) {
+                            "Full validation passed (${outcome.checks.count { c -> c.status == ValidationStatus.PASS }}/${outcome.checks.size})."
+                        } else {
+                            "Validation finished with FAIL item(s) — check matrix above."
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    fun runManualEngineUpdateCheck() {
+        if (_uiState.value.deviceValidation.isCheckingUpdates) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    deviceValidation = it.deviceValidation.copy(
+                        isCheckingUpdates = true,
+                        statusBanner = "Checking official PyPI/GitHub upstream releases…",
+                    ),
+                )
+            }
+            val rows = validationRunner.runManualUpdateCheck(_uiState.value.runtimeProbe)
+            val now = System.currentTimeMillis()
+            _uiState.update { state ->
+                state.copy(
+                    lastUpdateCheckMs = now,
+                    externalEngines = bootstrapManager.listEngineRecords(state.runtimeProbe),
+                    deviceValidation = state.deviceValidation.copy(
+                        isCheckingUpdates = false,
+                        updateRows = rows,
+                        lastUpdateCheckMs = now,
+                        statusBanner = "Upstream check done: ${rows.count { r -> r.status == ValidationStatus.PASS }}/${rows.size} reachable.",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun runSafeTestDownloadAndMerge() {
+        if (_uiState.value.deviceValidation.isRunningSafeDownload) return
+        val dv = _uiState.value.deviceValidation
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    deviceValidation = it.deviceValidation.copy(
+                        isRunningSafeDownload = true,
+                        statusBanner = "Starting permitted HTTPS test download…",
+                    ),
+                )
+            }
+            val result = validationRunner.runSafeTestDownloadAndFfmpegVerify(
+                rawUrl = dv.testMediaUrl,
+                useForegroundService = dv.useForegroundService,
+            ) { progressMsg ->
+                _uiState.update {
+                    it.copy(deviceValidation = it.deviceValidation.copy(statusBanner = progressMsg))
+                }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    deviceValidation = state.deviceValidation.copy(
+                        isRunningSafeDownload = false,
+                        safeDownloadResult = result,
+                        statusBanner = "${result.status.label}: ${result.detail}",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun runControlledSelfRepairValidation() {
+        if (_uiState.value.deviceValidation.isRunningSelfRepairTest) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    deviceValidation = it.deviceValidation.copy(
+                        isRunningSelfRepairTest = true,
+                        statusBanner = "Running isolated sandbox self-repair test…",
+                    ),
+                )
+            }
+            val steps = validationRunner.runControlledSelfRepairTest()
+            val passed = steps.count { it.status == ValidationStatus.PASS }
+            _uiState.update { state ->
+                state.copy(
+                    deviceValidation = state.deviceValidation.copy(
+                        isRunningSelfRepairTest = false,
+                        selfRepairSteps = steps,
+                        statusBanner = "Sandbox self-repair test: $passed/${steps.size} PASS.",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun exportSanitizedDiagnosticLogs(context: Context) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val fgs = MediaDownloadForegroundService.serviceStatus.value
+            val fgsLine = if (fgs.isRunning) "ACTIVE (${fgs.foregroundType}) - ${fgs.text}" else "STOPPED (${fgs.foregroundType})"
+            val recentLogs = withContext(Dispatchers.IO) {
+                runCatching {
+                    val logFile = File(fileStore.mediaxRootDir, "logs/engine_manager.log")
+                    if (logFile.exists()) logFile.readLines().takeLast(60) else emptyList()
+                }.getOrDefault(emptyList())
+            }
+            val report = DiagnosticLogSanitizer.buildReportText(
+                deviceInfo = validationRunner.deviceSummaryLine(),
+                lastHealthyMs = state.lastSuccessfulHealthCheckMs,
+                checks = state.deviceValidation.checks + state.deviceValidation.selfRepairSteps,
+                updateRows = state.deviceValidation.updateRows,
+                fgsStatusLine = fgsLine,
+                recentEngineLogs = recentLogs,
+            )
+            val outcome = DiagnosticLogSanitizer.exportAndShare(context, report)
+            _uiState.update {
+                it.copy(
+                    lastBannerMessage = outcome.fold(
+                        onSuccess = { file -> "Sanitized report ready to share (${file.name})." },
+                        onFailure = { err -> "Failed to export diagnostic report: ${err.message}" },
+                    ),
+                    lastBannerIsError = outcome.isFailure,
+                )
+            }
+        }
     }
 }

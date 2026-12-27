@@ -578,14 +578,16 @@ class DiagnosticEngine(
         dao.upsertReports(reports)
 
         val runtimeStatus = when {
-            runtimeProbe != null && !runtimeProbe.pythonAvailable -> HealthStatus.CRITICAL
+            runtimeProbe == null -> HealthStatus.UNKNOWN
+            !runtimeProbe.pythonAvailable -> HealthStatus.CRITICAL
             engines.filter { it.category == "RUNTIME" || it.category == "CONFIG" }.any { it.status == HealthStatus.CRITICAL } -> HealthStatus.CRITICAL
             runtimeDegraded.contains("QuickJS") -> HealthStatus.WARNING
             engines.filter { it.category == "RUNTIME" || it.category == "CONFIG" }.any { it.status == HealthStatus.WARNING } -> HealthStatus.WARNING
             else -> HealthStatus.HEALTHY
         }
         val engineHealth = when {
-            runtimeProbe != null && !runtimeProbe.isYtDlpReady -> HealthStatus.CRITICAL
+            runtimeProbe == null -> HealthStatus.UNKNOWN
+            !runtimeProbe.isYtDlpReady -> HealthStatus.CRITICAL
             engines.filter { it.category == "ENGINE" || it.category == "EXTRACTOR" || it.category == "MEDIA" }.any { it.status == HealthStatus.CRITICAL } -> HealthStatus.CRITICAL
             runtimeDegraded.any { it != "QuickJS" } -> HealthStatus.WARNING
             engines.filter { it.category == "ENGINE" || it.category == "EXTRACTOR" || it.category == "MEDIA" }.any { it.status == HealthStatus.WARNING } -> HealthStatus.WARNING

@@ -3,4 +3,7 @@
     <files-path
         name="mediax_downloads_vault"
         path="mediax_engine/downloads_vault/" />
+    <files-path
+        name="mediax_diagnostic_exports"
+        path="mediax/logs/exports/" />
 </paths>

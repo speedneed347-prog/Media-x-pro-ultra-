@@ -151,6 +151,7 @@ fun RepairCenterScreen(
     onRetryCoreSetup: () -> Unit = {},
     onDismissSetupProgress: () -> Unit = {},
     onInstallOptionalEngine: (String) -> Unit = {},
+    onOpenDeviceValidation: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -235,6 +236,50 @@ fun RepairCenterScreen(
                         onScanNow = onScanNow,
                         onRepairAll = onRepairAll,
                     )
+                }
+
+                // 1b. Prominent Device Validation Suite shortcut
+                item {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenDeviceValidation)
+                            .testTag("open_device_validation_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Science,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Device Validation Suite",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                )
+                                Text(
+                                    text = "Live probes, update check, safe download & FFmpeg merge, sandbox repair, sanitized log export",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
 
                 // 2. Preferences (Auto-Repair + VLC + Theme)

@@ -430,6 +430,13 @@ class EmbeddedPythonBridge(private val context: Context?) {
         }.getOrDefault("")
     }
 
+    internal fun runNativeCommand(
+        binaryPath: String,
+        args: List<String>,
+        ldLibraryPath: String?,
+        timeoutSec: Long = 15L,
+    ): Triple<Int?, String, String> = runNativeBinary(binaryPath, args, ldLibraryPath, timeoutSec)
+
     private fun runNativeBinary(
         binaryPath: String,
         args: List<String>,

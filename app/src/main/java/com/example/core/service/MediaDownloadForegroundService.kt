@@ -13,6 +13,18 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class ForegroundServiceStatus(
+    val isRunning: Boolean = false,
+    val title: String = "",
+    val text: String = "Idle",
+    val progress: Int = -1,
+    val foregroundType: String = "dataSync",
+    val lastUpdatedMs: Long = 0L,
+)
 
 class MediaDownloadForegroundService : Service() {
 
@@ -32,6 +44,14 @@ class MediaDownloadForegroundService : Service() {
                     @Suppress("DEPRECATION")
                     stopForeground(true)
                 }
+                _serviceStatus.value = ForegroundServiceStatus(
+                    isRunning = false,
+                    title = "",
+                    text = "Stopped",
+                    progress = -1,
+                    foregroundType = "dataSync",
+                    lastUpdatedMs = System.currentTimeMillis(),
+                )
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -53,9 +73,26 @@ class MediaDownloadForegroundService : Service() {
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                 }
+                _serviceStatus.value = ForegroundServiceStatus(
+                    isRunning = true,
+                    title = title,
+                    text = text,
+                    progress = progress,
+                    foregroundType = "dataSync",
+                    lastUpdatedMs = System.currentTimeMillis(),
+                )
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        _serviceStatus.value = _serviceStatus.value.copy(
+            isRunning = false,
+            text = "Stopped",
+            lastUpdatedMs = System.currentTimeMillis(),
+        )
+        super.onDestroy()
     }
 
     private fun ensureChannel() {
@@ -125,6 +162,9 @@ class MediaDownloadForegroundService : Service() {
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_TEXT = "extra_text"
         const val EXTRA_PROGRESS = "extra_progress"
+
+        private val _serviceStatus = MutableStateFlow(ForegroundServiceStatus())
+        val serviceStatus: StateFlow<ForegroundServiceStatus> = _serviceStatus.asStateFlow()
 
         fun startOrUpdate(context: Context, title: String, text: String, progress: Int) {
             val intent = Intent(context, MediaDownloadForegroundService::class.java).apply {

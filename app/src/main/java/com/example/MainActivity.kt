@@ -35,6 +35,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.components.RepairConfirmationSheet
 import com.example.ui.components.RepairProgressSheet
 import com.example.ui.components.SetupConsentDialog
+import com.example.ui.screens.DeviceValidationScreen
 import com.example.ui.screens.EngineDetailScreen
 import com.example.ui.screens.ExtractScreen
 import com.example.ui.screens.MediaPlayerScreen
@@ -89,6 +90,7 @@ private fun MediaXRoot(viewModel: MediaXViewModel = viewModel()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 val activeScreenKey = when {
                     uiState.selectedEngineId != null -> "detail"
+                    uiState.showDeviceValidation -> "device_validation"
                     uiState.showRepairCenter -> "repair_center"
                     else -> "home"
                 }
@@ -120,6 +122,19 @@ private fun MediaXRoot(viewModel: MediaXViewModel = viewModel()) {
                             }
                         }
 
+                        "device_validation" -> DeviceValidationScreen(
+                            uiState = uiState,
+                            validationState = uiState.deviceValidation,
+                            onBack = viewModel::closeDeviceValidation,
+                            onRunFullValidation = viewModel::runFullDeviceValidation,
+                            onRunManualUpdateCheck = viewModel::runManualEngineUpdateCheck,
+                            onTestUrlChange = viewModel::updateValidationTestUrl,
+                            onToggleUseForegroundService = viewModel::setValidationUseForegroundService,
+                            onRunSafeDownloadTest = viewModel::runSafeTestDownloadAndMerge,
+                            onRunSelfRepairTest = viewModel::runControlledSelfRepairValidation,
+                            onExportSanitizedLogs = { viewModel.exportSanitizedDiagnosticLogs(context) },
+                        )
+
                         "repair_center" -> RepairCenterScreen(
                             uiState = uiState,
                             reports = reports,
@@ -147,6 +162,7 @@ private fun MediaXRoot(viewModel: MediaXViewModel = viewModel()) {
                             onRetryCoreSetup = viewModel::runAutomaticCoreSetup,
                             onDismissSetupProgress = viewModel::dismissSetupProgress,
                             onInstallOptionalEngine = viewModel::installOptionalEngine,
+                            onOpenDeviceValidation = viewModel::openDeviceValidation,
                         )
 
                         else -> ExtractScreen(
