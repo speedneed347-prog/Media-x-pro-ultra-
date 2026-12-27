@@ -193,14 +193,18 @@ def _probe_binary(binary_path, args, ld_library_path=None, expected_stdout=None,
         return {"ok": False, "version": None, "path": binary_path, "error": "File is not executable (+x missing)"}
     arch = _inspect_elf_arch(binary_path)
     try:
-        proc = subprocess.run(
-            [binary_path] + list(args),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout_sec,
-            check=False,
-            env=_build_env(ld_library_path),
-        )
+        run_kwargs = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "timeout": timeout_sec,
+            "check": False,
+            "env": _build_env(ld_library_path),
+        }
+        # Android ART's libsigchain intercepts sigaction(SIGSEGV, SIG_DFL) when CPython's
+        # _posixsubprocess resets signal handlers during fork_exec.
+        if sys.platform == "android" or "ANDROID_ROOT" in os.environ:
+            run_kwargs["restore_signals"] = False
+        proc = subprocess.run([binary_path] + list(args), **run_kwargs)
         out = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
         err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
         combined = (out or err).splitlines()
@@ -272,15 +276,20 @@ def get_ytdlp_version():
     return str(yt_dlp.version.__version__)
 
 
-def probe_runtime(ffmpeg_path=None, ffprobe_path=None, quickjs_path=None, ld_library_path=None):
+def probe_runtime(ffmpeg_path=None, ffprobe_path=None, quickjs_path=None, ld_library_path=None, skip_binary_probes=False):
     """
-    Executes real Python imports, yt_dlp.YoutubeDL instantiation, yt-dlp-ejs solver asset checks,
-    QuickJS expression evaluation (asserting output == '2'), FFmpeg version + null-mux test,
-    and FFprobe execution inside the installed APK. Never returns manifest-only success states.
+    Executes real Python imports, yt_dlp.YoutubeDL instantiation, and yt-dlp-ejs solver asset checks.
+    When skip_binary_probes=True (Android Kotlin host), native binary probes run via Java ProcessBuilder
+    to avoid CPython _posixsubprocess fork/sigaction collisions with Android ART libsigchain.
     """
-    qjs_res = _probe_quickjs(quickjs_path, ld_library_path)
-    ffmpeg_res = _probe_ffmpeg_with_smoke(ffmpeg_path, ld_library_path)
-    ffprobe_res = _probe_binary(ffprobe_path, ["-hide_banner", "-version"], ld_library_path)
+    if skip_binary_probes:
+        qjs_res = {"ok": False, "version": None, "path": quickjs_path, "eval_ok": False, "skipped": True}
+        ffmpeg_res = {"ok": False, "version": None, "path": ffmpeg_path, "smoke_ok": False, "skipped": True}
+        ffprobe_res = {"ok": False, "version": None, "path": ffprobe_path, "skipped": True}
+    else:
+        qjs_res = _probe_quickjs(quickjs_path, ld_library_path)
+        ffmpeg_res = _probe_ffmpeg_with_smoke(ffmpeg_path, ld_library_path)
+        ffprobe_res = _probe_binary(ffprobe_path, ["-hide_banner", "-version"], ld_library_path)
 
     result = {
         "python": {

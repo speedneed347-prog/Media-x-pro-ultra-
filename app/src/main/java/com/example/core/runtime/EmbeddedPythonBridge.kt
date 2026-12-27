@@ -10,7 +10,11 @@ import com.example.core.extractor.StreamKind
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 enum class PythonInitState {
     UNINITIALIZED,
@@ -349,8 +353,15 @@ class EmbeddedPythonBridge(private val context: Context?) {
                 paths.ffprobePath,
                 paths.quickJsPath,
                 paths.ldLibraryPath,
+                true,
             ).toString()
+            val probedBinaries = listOf(
+                probeFfmpegWithSmoke(paths.ffmpegPath, paths.ldLibraryPath),
+                probeBinary("ffprobe", "FFprobe", paths.ffprobePath, listOf("-hide_banner", "-version"), paths.ldLibraryPath),
+                probeQuickJs(paths.quickJsPath, paths.ldLibraryPath),
+            )
             parseProbeJson(rawJson).copy(
+                binaries = probedBinaries,
                 initState = PythonRuntimeManager.initState,
                 youtubeDlInitOk = PythonRuntimeManager.youtubeDlInitOk,
                 youtubeDlInitError = PythonRuntimeManager.youtubeDlInitError,
@@ -375,6 +386,184 @@ class EmbeddedPythonBridge(private val context: Context?) {
         }
         lastProbe = result
         return result
+    }
+
+    private fun inspectElfArch(path: String): String? {
+        return runCatching {
+            val hdr = ByteArray(20)
+            File(path).inputStream().use { input ->
+                var read = 0
+                while (read < hdr.size) {
+                    val n = input.read(hdr, read, hdr.size - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                if (read < 20) return null
+            }
+            if (hdr[0] != 0x7f.toByte() || hdr[1] != 'E'.code.toByte() || hdr[2] != 'L'.code.toByte() || hdr[3] != 'F'.code.toByte()) {
+                return null
+            }
+            val littleEndian = hdr[5].toInt() == 1
+            val b0 = hdr[18].toInt() and 0xff
+            val b1 = hdr[19].toInt() and 0xff
+            val eMachine = if (littleEndian) (b0 or (b1 shl 8)) else ((b0 shl 8) or b1)
+            when (eMachine) {
+                3 -> "x86"
+                40 -> "armeabi-v7a"
+                62 -> "x86_64"
+                183 -> "arm64-v8a"
+                else -> "elf-machine-$eMachine"
+            }
+        }.getOrNull()
+    }
+
+    private fun readStreamLimited(input: InputStream, maxBytes: Int = 8192): String {
+        return runCatching {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(1024)
+            while (out.size() < maxBytes) {
+                val n = input.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+            out.toString(Charsets.UTF_8.name()).trim()
+        }.getOrDefault("")
+    }
+
+    private fun runNativeBinary(
+        binaryPath: String,
+        args: List<String>,
+        ldLibraryPath: String?,
+        timeoutSec: Long = 8L,
+    ): Triple<Int?, String, String> {
+        val pb = ProcessBuilder(listOf(binaryPath) + args)
+        if (!ldLibraryPath.isNullOrBlank()) {
+            val env = pb.environment()
+            val existing = env["LD_LIBRARY_PATH"].orEmpty()
+            val merged = (ldLibraryPath.split(":") + existing.split(":"))
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(":")
+            env["LD_LIBRARY_PATH"] = merged
+        }
+        val proc = pb.start()
+        var outStr = ""
+        var errStr = ""
+        val outReader = thread(isDaemon = true, name = "mediax-probe-out") {
+            outStr = readStreamLimited(proc.inputStream)
+        }
+        val errReader = thread(isDaemon = true, name = "mediax-probe-err") {
+            errStr = readStreamLimited(proc.errorStream)
+        }
+        val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            outReader.join(500)
+            errReader.join(500)
+            return Triple(null, outStr, errStr)
+        }
+        outReader.join(500)
+        errReader.join(500)
+        return Triple(proc.exitValue(), outStr, errStr)
+    }
+
+    internal fun probeBinary(
+        key: String,
+        displayName: String,
+        binaryPath: String?,
+        args: List<String>,
+        ldLibraryPath: String?,
+        expectedStdout: String? = null,
+        timeoutSec: Long = 8L,
+    ): BinaryProbeStatus {
+        if (binaryPath.isNullOrBlank()) {
+            return BinaryProbeStatus(key, displayName, false, null, null, "Binary path not provided")
+        }
+        val file = File(binaryPath)
+        if (!file.exists()) {
+            return BinaryProbeStatus(key, displayName, false, null, binaryPath, "File does not exist")
+        }
+        if (!file.canExecute()) {
+            return BinaryProbeStatus(key, displayName, false, null, binaryPath, "File is not executable (+x missing)")
+        }
+        val arch = inspectElfArch(binaryPath)
+        return try {
+            val (exitCode, out, err) = runNativeBinary(binaryPath, args, ldLibraryPath, timeoutSec)
+            if (exitCode == null) {
+                return BinaryProbeStatus(
+                    key = key,
+                    displayName = displayName,
+                    available = false,
+                    version = null,
+                    path = binaryPath,
+                    error = "Execution timed out after ${timeoutSec}s",
+                    arch = arch,
+                )
+            }
+            val combined = out.ifBlank { err }.lineSequence().firstOrNull()?.take(160) ?: "exit=$exitCode"
+            var ok = exitCode == 0
+            var errorMsg: String? = if (ok) null else err.take(240).ifBlank { out.take(240).ifBlank { "exit=$exitCode" } }
+            if (ok && expectedStdout != null && out != expectedStdout) {
+                ok = false
+                errorMsg = "Unexpected output: expected '$expectedStdout', got '${out.take(80)}'"
+            }
+            BinaryProbeStatus(
+                key = key,
+                displayName = displayName,
+                available = ok,
+                version = combined,
+                path = binaryPath,
+                error = errorMsg,
+                arch = arch,
+            )
+        } catch (t: Throwable) {
+            BinaryProbeStatus(
+                key = key,
+                displayName = displayName,
+                available = false,
+                version = null,
+                path = binaryPath,
+                error = "${t.javaClass.simpleName}: ${t.message ?: "Probe failed"}",
+                arch = arch,
+            )
+        }
+    }
+
+    private fun probeFfmpegWithSmoke(ffmpegPath: String?, ldLibraryPath: String?): BinaryProbeStatus {
+        val ver = probeBinary("ffmpeg", "FFmpeg", ffmpegPath, listOf("-hide_banner", "-version"), ldLibraryPath)
+        if (!ver.available) {
+            return ver.copy(smokeOk = false, smokeDetail = ver.error ?: "version check failed")
+        }
+        val smoke = probeBinary(
+            key = "ffmpeg",
+            displayName = "FFmpeg",
+            binaryPath = ffmpegPath,
+            args = listOf("-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "0.1", "-f", "null", "-"),
+            ldLibraryPath = ldLibraryPath,
+            timeoutSec = 10L,
+        )
+        return if (smoke.available) {
+            ver.copy(smokeOk = true, smokeDetail = "Null-mux audio processing test passed")
+        } else {
+            val detail = "Media smoke test failed: ${smoke.error ?: "unknown error"}"
+            ver.copy(available = false, error = detail, smokeOk = false, smokeDetail = detail)
+        }
+    }
+
+    private fun probeQuickJs(quickJsPath: String?, ldLibraryPath: String?): BinaryProbeStatus {
+        if (quickJsPath.isNullOrBlank()) {
+            return BinaryProbeStatus("quickjs", "QuickJS", false, null, null, "QuickJS binary path not provided", evalOk = false)
+        }
+        var res = probeBinary("quickjs", "QuickJS", quickJsPath, listOf("-e", "print(1+1)"), ldLibraryPath, expectedStdout = "2")
+        if (!res.available && File(quickJsPath).exists()) {
+            val alt = probeBinary("quickjs", "QuickJS", quickJsPath, listOf("--eval", "print(1+1)"), ldLibraryPath, expectedStdout = "2")
+            if (alt.available) res = alt
+        }
+        return if (res.available) {
+            res.copy(version = "eval(1+1)=2", evalOk = true)
+        } else {
+            res.copy(evalOk = false)
+        }
     }
 
     fun getYtDlpVersion(): String? {
