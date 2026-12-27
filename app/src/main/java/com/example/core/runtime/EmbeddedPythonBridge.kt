@@ -309,6 +309,8 @@ class EmbeddedPythonBridge(private val context: Context?) {
         )
         val libDirs = listOfNotNull(
             File(ytDir, "ffmpeg/usr/lib").takeIf { it.isDirectory }?.absolutePath,
+            // Required so librubberband.so and other FFmpeg deps resolve libc++_shared.so
+            File(ytDir, "python/usr/lib").takeIf { it.isDirectory }?.absolutePath,
             nativeDir?.takeIf { it.isDirectory }?.absolutePath,
         )
 

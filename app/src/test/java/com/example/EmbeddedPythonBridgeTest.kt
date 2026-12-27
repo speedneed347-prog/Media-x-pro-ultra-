@@ -176,4 +176,22 @@ class EmbeddedPythonBridgeTest {
         assertNotNull(probe.initError)
         assertNull(probe.ytDlpVersion)
     }
+
+    @Test
+    fun `locateNativeBinaries includes python usr lib after ffmpeg usr lib for libc++_shared`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ffmpegLib = java.io.File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib").apply { mkdirs() }
+        val pythonLib = java.io.File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib").apply { mkdirs() }
+        try {
+            val paths = EmbeddedPythonBridge(context).locateNativeBinaries()
+            val entries = paths.ldLibraryPath.orEmpty().split(":").filter { it.isNotBlank() }
+            val ffmpegIdx = entries.indexOf(ffmpegLib.absolutePath)
+            val pythonIdx = entries.indexOf(pythonLib.absolutePath)
+            assertTrue("Expected ffmpeg/usr/lib in LD_LIBRARY_PATH: $entries", ffmpegIdx >= 0)
+            assertTrue("Expected python/usr/lib in LD_LIBRARY_PATH: $entries", pythonIdx >= 0)
+            assertTrue("Expected ffmpeg/usr/lib before python/usr/lib: $entries", ffmpegIdx < pythonIdx)
+        } finally {
+            ffmpegLib.parentFile?.parentFile?.deleteRecursively()
+        }
+    }
 }

@@ -453,9 +453,8 @@ def _extract_http_status(msg):
 
 def _base_ytdlp_opts(ffmpeg_path=None, quickjs_path=None, cookies_file=None, ld_library_path=None):
     if ld_library_path:
-        existing = os.environ.get("LD_LIBRARY_PATH", "")
-        if ld_library_path not in existing.split(":"):
-            os.environ["LD_LIBRARY_PATH"] = f"{ld_library_path}:{existing}" if existing else ld_library_path
+        merged_env = _build_env(ld_library_path)
+        os.environ["LD_LIBRARY_PATH"] = merged_env.get("LD_LIBRARY_PATH", ld_library_path)
     opts = {
         "quiet": True,
         "no_warnings": True,
