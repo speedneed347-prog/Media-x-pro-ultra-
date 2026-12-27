@@ -310,6 +310,37 @@ def probe_runtime(ffmpeg_path=None, ffprobe_path=None, quickjs_path=None, ld_lib
     return json.dumps(result)
 
 
+def register_external_engine_paths(paths_json):
+    """Safely prepends verified pure-Python engine directories inside app-private storage to sys.path."""
+    try:
+        paths = json.loads(paths_json) if isinstance(paths_json, str) else list(paths_json or [])
+        added = []
+        for p in paths:
+            if not p or not isinstance(p, str):
+                continue
+            real = os.path.realpath(p)
+            if not os.path.isdir(real):
+                continue
+            # Keep only app-private mediax/engines paths to avoid arbitrary external imports
+            if "/mediax/engines/" not in real.replace("\\", "/"):
+                continue
+            if real in sys.path:
+                sys.path.remove(real)
+            sys.path.insert(0, real)
+            added.append(real)
+        if added:
+            importlib.invalidate_caches()
+        return json.dumps({"ok": True, "added": added})
+    except Exception as exc:
+        return json.dumps({"ok": False, "added": [], "error": f"{type(exc).__name__}: {exc}"})
+
+
+def verify_python_package(module_name):
+    """Performs a real Python import and version check for an installed engine module."""
+    info = _probe_import(module_name)
+    return json.dumps(info)
+
+
 def probe_gallery_dl(url):
     """Real gallery-dl extractor adapter: reports version and whether a URL is supported."""
     try:

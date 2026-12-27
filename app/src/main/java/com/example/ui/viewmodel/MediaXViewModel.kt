@@ -13,6 +13,12 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.diagnostics.DiagnosticEngine
 import com.example.core.diagnostics.PlatformRuntimeDiagnostic
 import com.example.core.diagnostics.RuntimeCapabilitySnapshot
+import com.example.core.engine.EngineBootstrapManager
+import com.example.core.engine.EngineInstallOutcome
+import com.example.core.engine.ExternalEngineRecord
+import com.example.core.engine.SetupConsentState
+import com.example.core.engine.SetupProgressState
+import com.example.core.engine.SetupSummaryPlan
 import com.example.core.extractor.ActiveDownloadState
 import com.example.core.extractor.DownloadTaskStatus
 import com.example.core.extractor.ExtractionState
@@ -35,6 +41,7 @@ import com.example.core.security.CryptoVerifier
 import com.example.core.security.TrustedKeyPin
 import com.example.core.service.MediaDownloadForegroundService
 import com.example.core.storage.EngineFileStore
+import com.example.core.worker.EngineBootstrapWorker
 import com.example.core.worker.EngineHealthWorker
 import com.example.data.local.DiagnosticReportEntity
 import com.example.data.local.DownloadJobEntity
@@ -119,6 +126,14 @@ data class MediaXUiState(
     // Persistent diagnostic & update timestamps
     val lastUpdateCheckMs: Long = 0L,
     val lastSuccessfulHealthCheckMs: Long = 0L,
+    // External Engine Bootstrap & On-Demand Management
+    val consentState: SetupConsentState = SetupConsentState.NOT_ASKED,
+    val showSetupConsentDialog: Boolean = false,
+    val setupPlan: SetupSummaryPlan? = null,
+    val setupProgress: SetupProgressState? = null,
+    val externalEngines: List<ExternalEngineRecord> = emptyList(),
+    val externalStorageBytes: Long = 0L,
+    val installingOptionalEngineId: String? = null,
 )
 
 class MediaXViewModel(application: Application) : AndroidViewModel(application) {
@@ -136,6 +151,7 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
     private val orchestrator = SelfHealingOrchestrator(fileStore, verifier, diagnosticEngine, dao)
     private val extractorService = MediaExtractorService(fileStore, http403Repair, authStore, platformDiagnostic, pythonBridge)
     private val downloadManager = MediaDownloadManager(application, fileStore, verifier, http403Repair, authStore, pythonBridge)
+    private val bootstrapManager = EngineBootstrapManager(application, fileStore, verifier, pythonBridge = pythonBridge)
 
     private var downloadJob: Job? = null
     private val cancelDownloadReceiver = object : BroadcastReceiver() {
@@ -155,6 +171,8 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
             youtubeAuthConfig = authStore.readConfig(),
             lastUpdateCheckMs = prefs.getLong("last_update_check_ms", 0L),
             lastSuccessfulHealthCheckMs = prefs.getLong("last_successful_health_check_ms", 0L),
+            consentState = bootstrapManager.readConsentState(),
+            externalStorageBytes = fileStore.externalStorageUsageBytes(),
         ),
     )
     val uiState: StateFlow<MediaXUiState> = _uiState.asStateFlow()
@@ -211,6 +229,8 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                 runtimeProbe = null,
             )
 
+            val consent = bootstrapManager.readConsentState()
+            val setupPlan = bootstrapManager.buildSetupPlan(null)
             _uiState.update {
                 it.copy(
                     isInitializing = false,
@@ -221,10 +241,18 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                     summary = initialSnapshot.summary,
                     expectedVaultChecksum = vaultHash,
                     runtimeCapabilities = platformDiagnostic.inspectCapabilities(),
+                    consentState = consent,
+                    setupPlan = setupPlan,
+                    showSetupConsentDialog = consent == SetupConsentState.NOT_ASKED,
+                    externalEngines = bootstrapManager.listEngineRecords(null),
+                    externalStorageBytes = fileStore.externalStorageUsageBytes(),
                 )
             }
 
             EngineHealthWorker.schedulePeriodic(getApplication())
+            if (consent == SetupConsentState.ACCEPTED) {
+                EngineBootstrapWorker.schedulePeriodicUpdateCheck(getApplication())
+            }
 
             viewModelScope.launch {
                 val probe = withContext(Dispatchers.IO) { pythonBridge.probeRuntime() }
@@ -235,6 +263,8 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                     expectedVaultChecksum = vaultHash,
                     runtimeProbe = probe,
                     isRepairing = _uiState.value.isAutoHealing || _uiState.value.isRepairRunning,
+                    isInstalling = _uiState.value.setupProgress?.isRunning == true,
+                    consentPending = _uiState.value.consentState == SetupConsentState.NOT_ASKED,
                 )
                 _uiState.update {
                     it.copy(
@@ -243,6 +273,9 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                         engines = updatedSnapshot.engines,
                         storage = updatedSnapshot.storage,
                         summary = updatedSnapshot.summary,
+                        setupPlan = bootstrapManager.buildSetupPlan(probe),
+                        externalEngines = bootstrapManager.listEngineRecords(probe),
+                        externalStorageBytes = fileStore.externalStorageUsageBytes(),
                     )
                 }
             }
@@ -250,6 +283,177 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
             // Autonomous self-healing: automatically fix broken/outdated engines silently!
             if (_uiState.value.autoRepairEnabled) {
                 runSilentAutoHealIfNeeded(manifest, vaultHash)
+            }
+        }
+    }
+
+    // ---- One-Time Consent, Automatic External Setup & On-Demand Engines ----
+
+    fun acceptSetupConsent() {
+        bootstrapManager.setConsentAccepted()
+        _uiState.update {
+            it.copy(
+                consentState = SetupConsentState.ACCEPTED,
+                showSetupConsentDialog = false,
+            )
+        }
+        EngineBootstrapWorker.schedulePeriodicUpdateCheck(getApplication())
+        runAutomaticCoreSetup()
+    }
+
+    fun declineSetupConsent() {
+        bootstrapManager.setConsentDeclined()
+        _uiState.update {
+            it.copy(
+                consentState = SetupConsentState.DECLINED,
+                showSetupConsentDialog = false,
+                lastBannerMessage = "Setup skipped for now. You can run it anytime from Settings → Repair Center.",
+                lastBannerIsError = false,
+            )
+        }
+    }
+
+    fun openSetupConsent() {
+        _uiState.update {
+            it.copy(
+                setupPlan = bootstrapManager.buildSetupPlan(it.runtimeProbe),
+                showSetupConsentDialog = true,
+            )
+        }
+    }
+
+    fun dismissSetupProgress() {
+        _uiState.update { it.copy(setupProgress = null) }
+    }
+
+    fun runAutomaticCoreSetup() {
+        if (_uiState.value.setupProgress?.isRunning == true) return
+        viewModelScope.launch {
+            val res = bootstrapManager.runCoreSetup { progress ->
+                _uiState.update { it.copy(setupProgress = progress) }
+            }
+            res.onSuccess { probe ->
+                recordSuccessfulHealthCheckIfReady(probe)
+                val state = _uiState.value
+                val manifest = state.manifest
+                val net = state.network
+                val refreshed = if (manifest != null && net != null) {
+                    diagnosticEngine.runFullScan(
+                        manifest = manifest,
+                        networkTelemetry = net,
+                        expectedVaultChecksum = state.expectedVaultChecksum,
+                        runtimeProbe = probe,
+                    )
+                } else {
+                    null
+                }
+                _uiState.update {
+                    it.copy(
+                        runtimeProbe = probe,
+                        runtimeCapabilities = platformDiagnostic.inspectCapabilities(probe),
+                        engines = refreshed?.engines ?: it.engines,
+                        storage = refreshed?.storage ?: it.storage,
+                        summary = refreshed?.summary ?: it.summary,
+                        externalEngines = bootstrapManager.listEngineRecords(probe),
+                        externalStorageBytes = fileStore.externalStorageUsageBytes(),
+                        lastBannerMessage = if (probe.isFullEngineReady) {
+                            "MediaX setup complete — all core engines verified."
+                        } else {
+                            "Setup finished with warnings — check Diagnostics."
+                        },
+                        lastBannerIsError = !probe.isFullEngineReady,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        setupProgress = SetupProgressState(
+                            isRunning = false,
+                            isComplete = false,
+                            phaseLabel = "Setup failed",
+                            verificationStatus = "Failed",
+                            installStatus = "Aborted",
+                            errorDetail = err.message ?: "Unknown setup error",
+                        ),
+                        lastBannerMessage = err.message ?: "Automatic setup failed.",
+                        lastBannerIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun installOptionalEngine(engineId: String) {
+        if (_uiState.value.installingOptionalEngineId != null) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    installingOptionalEngineId = engineId,
+                    setupProgress = SetupProgressState(
+                        isRunning = true,
+                        phaseLabel = "Preparing optional engine…",
+                        currentComponentName = engineId,
+                        progressFraction = 0.05f,
+                        verificationStatus = "Pending",
+                        installStatus = "Downloading",
+                    ),
+                )
+            }
+            val outcome = bootstrapManager.installOptionalEngine(engineId) { dl ->
+                val frac = if (dl.totalBytes > 0L) dl.downloadedBytes.toFloat() / dl.totalBytes.toFloat() else 0.5f
+                _uiState.update {
+                    it.copy(
+                        setupProgress = SetupProgressState(
+                            isRunning = true,
+                            phaseLabel = dl.stage,
+                            currentComponentName = engineId,
+                            progressFraction = frac.coerceIn(0.05f, 0.98f),
+                            speedBytesPerSec = dl.speedBytesPerSec,
+                            downloadedBytes = dl.downloadedBytes,
+                            totalBytes = dl.totalBytes,
+                            verificationStatus = if (dl.stage.contains("Verify", true)) "Verifying SHA-256" else "Pending",
+                            installStatus = if (dl.stage.contains("Extract", true)) "Installing" else "Downloading",
+                        ),
+                    )
+                }
+            }
+            val probe = withContext(Dispatchers.IO) { pythonBridge.probeRuntime() }
+            _uiState.update {
+                when (outcome) {
+                    is EngineInstallOutcome.Installed -> it.copy(
+                        installingOptionalEngineId = null,
+                        runtimeProbe = probe,
+                        runtimeCapabilities = platformDiagnostic.inspectCapabilities(probe),
+                        externalEngines = bootstrapManager.listEngineRecords(probe),
+                        externalStorageBytes = fileStore.externalStorageUsageBytes(),
+                        setupProgress = SetupProgressState(
+                            isRunning = false,
+                            isComplete = true,
+                            phaseLabel = "Installed ${outcome.engineId} ${outcome.version}",
+                            progressFraction = 1f,
+                            verificationStatus = "SHA-256 Verified",
+                            installStatus = "Ready",
+                        ),
+                        lastBannerMessage = "Installed ${outcome.engineId} ${outcome.version} (SHA-256 verified).",
+                        lastBannerIsError = false,
+                    )
+                    is EngineInstallOutcome.Failed -> it.copy(
+                        installingOptionalEngineId = null,
+                        runtimeProbe = probe,
+                        externalEngines = bootstrapManager.listEngineRecords(probe),
+                        setupProgress = SetupProgressState(
+                            isRunning = false,
+                            isComplete = false,
+                            phaseLabel = "Install failed",
+                            currentComponentName = engineId,
+                            verificationStatus = "Rejected",
+                            installStatus = if (outcome.rolledBack) "Rolled back" else "Unchanged",
+                            errorDetail = outcome.reason,
+                        ),
+                        lastBannerMessage = outcome.reason,
+                        lastBannerIsError = true,
+                    )
+                }
             }
         }
     }
@@ -983,11 +1187,15 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                 expectedVaultChecksum = state.expectedVaultChecksum,
                 runtimeProbe = probe,
                 isRepairing = state.isAutoHealing || state.isRepairRunning,
+                isInstalling = state.setupProgress?.isRunning == true || state.installingOptionalEngineId != null,
+                consentPending = state.consentState == SetupConsentState.NOT_ASKED,
             )
             val bannerMsg = if (showToast) {
                 when (snapshot.summary.overallHealthLevel) {
                     RuntimeHealthLevel.HEALTHY -> "All engines healthy"
                     RuntimeHealthLevel.REPAIRING -> "Engines repairing…"
+                    RuntimeHealthLevel.INSTALLING -> "Installing external engine components…"
+                    RuntimeHealthLevel.PENDING -> "Setup pending — approve download in Diagnostics"
                     RuntimeHealthLevel.DEGRADED -> {
                         if (snapshot.summary.autoRepairableCount > 0) {
                             "${snapshot.summary.autoRepairableCount} issue(s) need attention"

@@ -341,6 +341,7 @@ class EmbeddedPythonBridge(private val context: Context?) {
         }
 
         val paths = locateNativeBinaries()
+        registerInstalledExternalEnginesFromDisk()
         val result = try {
             val rawJson = module().callAttr(
                 "probe_runtime",
@@ -379,6 +380,61 @@ class EmbeddedPythonBridge(private val context: Context?) {
     fun getYtDlpVersion(): String? {
         if (!ensureInitialized()) return null
         return runCatching { module().callAttr("get_ytdlp_version").toString() }.getOrNull()
+    }
+
+    private fun registerInstalledExternalEnginesFromDisk() {
+        val ctx = appContext ?: return
+        val enginesDir = File(ctx.filesDir, "mediax/engines")
+        if (!enginesDir.isDirectory) return
+        val activePaths = enginesDir.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
+            val active = File(dir, "active")
+            if (active.isDirectory && active.listFiles()?.isNotEmpty() == true) active.absolutePath else null
+        }.orEmpty()
+        if (activePaths.isNotEmpty()) {
+            registerExternalEnginePaths(activePaths)
+        }
+    }
+
+    fun registerExternalEnginePaths(paths: List<String>): Boolean {
+        if (paths.isEmpty() || !ensureInitialized()) return false
+        return runCatching {
+            val arr = org.json.JSONArray()
+            paths.forEach { arr.put(it) }
+            val raw = module().callAttr("register_external_engine_paths", arr.toString()).toString()
+            JSONObject(raw).optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
+
+    fun verifyPythonPackage(moduleName: String): PackageProbeStatus {
+        if (!ensureInitialized()) {
+            return PackageProbeStatus(
+                moduleName = moduleName,
+                displayName = moduleName,
+                available = false,
+                version = null,
+                error = PythonRuntimeManager.lastInitError ?: "CPython unavailable",
+            )
+        }
+        return try {
+            val raw = module().callAttr("verify_python_package", moduleName).toString()
+            val obj = JSONObject(raw)
+            PackageProbeStatus(
+                moduleName = moduleName,
+                displayName = obj.optString("name", moduleName),
+                available = obj.optBoolean("ok", false),
+                version = obj.optString("version").takeIf { it.isNotBlank() && it != "null" },
+                error = obj.optString("error").takeIf { it.isNotBlank() && it != "null" },
+                solverAssetsOk = if (obj.has("solver_assets_ok")) obj.optBoolean("solver_assets_ok") else null,
+            )
+        } catch (t: Throwable) {
+            PackageProbeStatus(
+                moduleName = moduleName,
+                displayName = moduleName,
+                available = false,
+                version = null,
+                error = "${t.javaClass.simpleName}: ${t.message ?: "verify failed"}",
+            )
+        }
     }
 
     fun probeGalleryDl(url: String): AuxiliaryAdapterResult =

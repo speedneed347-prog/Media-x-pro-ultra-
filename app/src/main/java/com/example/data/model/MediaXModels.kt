@@ -11,7 +11,9 @@ enum class RuntimeHealthLevel(val label: String) {
     HEALTHY("HEALTHY"),
     DEGRADED("DEGRADED"),
     UNHEALTHY("UNHEALTHY"),
+    INSTALLING("INSTALLING"),
     REPAIRING("REPAIRING"),
+    PENDING("PENDING"),
 }
 
 enum class Repairability {

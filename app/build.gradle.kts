@@ -22,8 +22,13 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+    val arm64Only = providers.gradleProperty("mediax.arm64Only").orNull?.equals("true", ignoreCase = true) == true
     ndk {
-      abiFilters += listOf("arm64-v8a", "x86_64")
+      if (arm64Only) {
+        abiFilters += listOf("arm64-v8a")
+      } else {
+        abiFilters += listOf("arm64-v8a", "x86_64")
+      }
     }
   }
 
@@ -86,11 +91,11 @@ chaquopy {
     version = "3.11"
     buildPython("python3")
     pip {
+      // Core extraction runtime only; optional engines (gallery-dl, streamlink, you-get)
+      // and their heavy transitive deps (e.g., pycountry ~7.5 MB) are downloaded on demand
+      // from official upstream releases after one-time user consent.
       install("yt-dlp==2026.12.12")
       install("yt-dlp-ejs==0.9.0")
-      install("gallery-dl==1.32.23")
-      install("streamlink==8.6.3")
-      install("you-get==0.4.1700")
       install("certifi==2026.11.20")
       install("mutagen==1.48.1")
       install("pycryptodomex==3.21.0")

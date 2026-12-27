@@ -90,7 +90,10 @@ class RuntimeHealthAndSingletonTest {
 
     @Test
     fun `upstream engine sources registry uses official HTTPS URLs`() {
-        val expectedIds = setOf("yt_dlp", "gallery_dl", "streamlink", "you_get", "ffmpeg", "aria2", "python")
+        val expectedIds = setOf(
+            "yt_dlp", "yt_dlp_ejs", "gallery_dl", "streamlink", "you_get",
+            "ffmpeg", "ffmpeg_source", "quickjs", "python", "aria2", "chaquopy", "android_ndk",
+        )
         val actualIds = UpstreamEngineSources.all.map { it.id }.toSet()
         assertEquals(expectedIds, actualIds)
         UpstreamEngineSources.all.forEach { src ->
@@ -98,6 +101,9 @@ class RuntimeHealthAndSingletonTest {
             assertFalse("Unexpected .invalid URL for ${src.id}", src.officialRepoUrl.contains(".invalid", ignoreCase = true))
             src.latestReleaseApiUrl?.let { apiUrl ->
                 assertTrue("Expected HTTPS API URL for ${src.id}", apiUrl.startsWith("https://"))
+            }
+            src.pypiJsonUrl?.let { pypiUrl ->
+                assertTrue("Expected HTTPS PyPI URL for ${src.id}", pypiUrl.startsWith("https://"))
             }
         }
     }

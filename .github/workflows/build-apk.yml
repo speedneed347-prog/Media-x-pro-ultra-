@@ -152,9 +152,6 @@ jobs:
           required_py_pkgs = [
               "yt_dlp",
               "yt_dlp_ejs",
-              "gallery_dl",
-              "streamlink",
-              "you_get",
               "certifi",
               "mutagen",
               "Cryptodome",
@@ -183,13 +180,34 @@ jobs:
               print("  OK Python packages:", ", ".join(required_py_pkgs))
           PY
 
-      - name: Generate SHA-256 checksum
+      - name: Generate SHA-256 checksum and report APK size
         run: |
           set -euo pipefail
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           sha256sum "${APK_PATH}" | tee "${APK_PATH}.sha256"
+          stat -c "Universal debug APK size: %s bytes" "${APK_PATH}"
 
-      - name: Upload debug APK artifact
+      - name: Build lightweight ARM64-only debug APK
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/app-debug-universal.apk"
+          gradle :app:assembleDebug -Pmediax.arm64Only=true --stacktrace --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/app-arm64-lightweight.apk
+          cp "${RUNNER_TEMP}/app-debug-universal.apk" app/build/outputs/apk/debug/app-debug.apk
+          rm -f "${RUNNER_TEMP}/app-debug-universal.apk"
+          python3 - <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile("app/build/outputs/apk/debug/app-arm64-lightweight.apk", "r") as apk:
+              bad = [n for n in apk.namelist() if "x86_64" in n]
+              if bad:
+                  print(f"::error::ARM64 lightweight APK still contains x86_64 entries: {bad[:10]}")
+                  sys.exit(1)
+          print("Verified ARM64 lightweight APK contains no x86_64 entries.")
+          PY
+          sha256sum app/build/outputs/apk/debug/app-arm64-lightweight.apk | tee app/build/outputs/apk/debug/app-arm64-lightweight.apk.sha256
+          stat -c "ARM64 lightweight APK size: %s bytes" app/build/outputs/apk/debug/app-arm64-lightweight.apk
+
+      - name: Upload debug APK artifacts
         id: upload_artifact
         uses: actions/upload-artifact@v4
         with:
@@ -197,6 +215,8 @@ jobs:
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/debug/app-debug.apk.sha256
+            app/build/outputs/apk/debug/app-arm64-lightweight.apk
+            app/build/outputs/apk/debug/app-arm64-lightweight.apk.sha256
           if-no-files-found: error
 
       - name: Prepare APK release asset

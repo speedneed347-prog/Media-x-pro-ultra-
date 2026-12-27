@@ -184,11 +184,23 @@ fun ExtractScreen(
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        if (uiState.isAutoHealing && attentionCount == 0) {
+                        if (uiState.setupProgress?.isRunning == true) {
+                            StatusTag(
+                                label = "Installing…",
+                                fg = MaterialTheme.colorScheme.primary,
+                                bg = MaterialTheme.colorScheme.primaryContainer,
+                            )
+                        } else if (uiState.isAutoHealing && attentionCount == 0) {
                             StatusTag(
                                 label = "Auto-healing…",
                                 fg = MaterialTheme.colorScheme.primary,
                                 bg = MaterialTheme.colorScheme.primaryContainer,
+                            )
+                        } else if (uiState.summary.overallHealthLevel == RuntimeHealthLevel.PENDING) {
+                            StatusTag(
+                                label = "Setup pending",
+                                fg = sem.warningFg,
+                                bg = sem.warningBg,
                             )
                         } else if (attentionCount == 0 && uiState.summary.overallHealthLevel == RuntimeHealthLevel.HEALTHY) {
                             StatusTag(

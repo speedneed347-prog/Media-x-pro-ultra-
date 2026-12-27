@@ -21,8 +21,33 @@ class EngineFileStore(
     val cacheDir: File = File(rootDir, "cache_packages")
     val quarantineDir: File = File(rootDir, "quarantine")
 
+    // Structured app-private storage hierarchy for independently managed external engines
+    val mediaxRootDir: File = File(context.filesDir, "mediax")
+    val runtimesPythonDir: File = File(mediaxRootDir, "runtimes/python")
+    val runtimesJsDir: File = File(mediaxRootDir, "runtimes/javascript")
+    val enginesRootDir: File = File(mediaxRootDir, "engines")
+    val nativeRootDir: File = File(mediaxRootDir, "native")
+    val externalPackagesDir: File = File(mediaxRootDir, "packages")
+    val externalManifestsDir: File = File(mediaxRootDir, "manifests")
+    val externalSignaturesDir: File = File(mediaxRootDir, "signatures")
+    val externalCacheDir: File = File(mediaxRootDir, "cache")
+    val externalLogsDir: File = File(mediaxRootDir, "logs")
+    val externalBackupsDir: File = File(mediaxRootDir, "backups")
+
     init {
-        listOf(rootDir, activeDir, previousDir, stagingDir, vaultDir, cacheDir, quarantineDir).forEach { it.mkdirs() }
+        listOf(
+            rootDir, activeDir, previousDir, stagingDir, vaultDir, cacheDir, quarantineDir,
+            mediaxRootDir, runtimesPythonDir, runtimesJsDir, enginesRootDir, nativeRootDir,
+            externalPackagesDir, externalManifestsDir, externalSignaturesDir,
+            externalCacheDir, externalLogsDir, externalBackupsDir,
+            File(enginesRootDir, "yt-dlp"),
+            File(enginesRootDir, "gallery-dl"),
+            File(enginesRootDir, "streamlink"),
+            File(enginesRootDir, "you-get"),
+            File(enginesRootDir, "aria2"),
+            File(nativeRootDir, "ffmpeg"),
+            File(nativeRootDir, "ffprobe"),
+        ).forEach { it.mkdirs() }
         seedPreservedVaultIfEmpty()
     }
 
@@ -257,5 +282,162 @@ class EngineFileStore(
             ?.filter { it.isFile && it.name.endsWith(".bad.zip") }
             ?.sortedByDescending { it.lastModified() }
             .orEmpty()
+    }
+
+    // ---- External engine storage helpers (files/mediax/) ----
+
+    fun externalEngineDir(engineId: String): File = safeChild(enginesRootDir, externalFolderName(engineId))
+
+    fun externalEngineActiveDir(engineId: String): File = File(externalEngineDir(engineId), "active")
+
+    fun externalEngineStagingDir(engineId: String): File = File(externalCacheDir, "staging_${externalFolderName(engineId)}")
+
+    fun externalEngineBackupDir(engineId: String): File = safeChild(externalBackupsDir, externalFolderName(engineId))
+
+    fun externalPackageFile(engineId: String, version: String, ext: String = "whl"): File {
+        val safeExt = ext.replace(Regex("[^a-zA-Z0-9]"), "").ifBlank { "pkg" }
+        return safeChild(externalPackagesDir, "${externalFolderName(engineId)}_${version}.$safeExt")
+    }
+
+    fun installedExternalEnginePaths(): List<String> {
+        val dirs = enginesRootDir.listFiles()?.filter { it.isDirectory }.orEmpty()
+        return dirs.mapNotNull { dir ->
+            val active = File(dir, "active")
+            if (active.isDirectory && active.listFiles()?.isNotEmpty() == true) active.absolutePath else null
+        }
+    }
+
+    /**
+     * Safely extracts a verified pure-Python wheel/ZIP into a temporary staging folder.
+     * Enforces canonical-path ZIP-slip protection, DCL blocked extension rejection,
+     * and a strict uncompressed byte limit to prevent zip bombs.
+     */
+    fun extractVerifiedWheelToStaging(
+        engineId: String,
+        archiveFile: File,
+        blockedExtensions: Set<String>,
+        maxUncompressedBytes: Long = 80L * 1024L * 1024L,
+    ): File {
+        val stage = externalEngineStagingDir(engineId)
+        if (stage.exists()) stage.deleteRecursively()
+        stage.mkdirs()
+        val stageCanon = stage.canonicalPath
+        var totalWritten = 0L
+
+        ZipInputStream(archiveFile.inputStream().buffered()).use { zis ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                val name = entry.name
+                if (name.contains("..") || name.startsWith("/") || name.startsWith("\\")) {
+                    stage.deleteRecursively()
+                    throw SecurityException("ZIP path traversal blocked: $name")
+                }
+                val lower = name.lowercase()
+                val blocked = blockedExtensions.firstOrNull { lower.endsWith(it) }
+                if (blocked != null) {
+                    stage.deleteRecursively()
+                    throw SecurityException("Blocked executable entry ($blocked) inside downloaded package: $name")
+                }
+                val outFile = File(stage, name)
+                val outCanon = outFile.canonicalPath
+                if (!outCanon.startsWith(stageCanon + File.separator)) {
+                    stage.deleteRecursively()
+                    throw SecurityException("Canonical path escape blocked: $name")
+                }
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    FileOutputStream(outFile).use { fos ->
+                        while (true) {
+                            val r = zis.read(buf)
+                            if (r <= 0) break
+                            totalWritten += r
+                            if (totalWritten > maxUncompressedBytes) {
+                                stage.deleteRecursively()
+                                throw SecurityException("Archive exceeded max allowed uncompressed size (${maxUncompressedBytes / (1024 * 1024)} MB)")
+                            }
+                            fos.write(buf, 0, r)
+                        }
+                    }
+                }
+                zis.closeEntry()
+            }
+        }
+        return stage
+    }
+
+    fun promoteExternalEngineAtomic(engineId: String, version: String) {
+        val stage = externalEngineStagingDir(engineId)
+        val active = externalEngineActiveDir(engineId)
+        val backup = externalEngineBackupDir(engineId)
+        require(stage.exists() && stage.isDirectory) { "External staging missing for $engineId" }
+
+        if (active.exists() && active.listFiles()?.isNotEmpty() == true) {
+            if (backup.exists()) backup.deleteRecursively()
+            active.copyRecursively(backup, overwrite = true)
+        }
+        if (active.exists()) active.deleteRecursively()
+        active.parentFile?.mkdirs()
+        if (!stage.renameTo(active)) {
+            stage.copyRecursively(active, overwrite = true)
+            stage.deleteRecursively()
+        }
+        File(active, ".mediax_version").writeText(version)
+    }
+
+    fun rollbackExternalEngine(engineId: String): Boolean {
+        val active = externalEngineActiveDir(engineId)
+        val backup = externalEngineBackupDir(engineId)
+        if (!backup.exists() || backup.listFiles().isNullOrEmpty()) return false
+        val temp = File(externalCacheDir, "rollback_${externalFolderName(engineId)}")
+        if (temp.exists()) temp.deleteRecursively()
+        return try {
+            if (active.exists()) active.copyRecursively(temp, overwrite = true)
+            if (active.exists()) active.deleteRecursively()
+            backup.copyRecursively(active, overwrite = true)
+            if (temp.exists()) {
+                backup.deleteRecursively()
+                temp.copyRecursively(backup, overwrite = true)
+                temp.deleteRecursively()
+            }
+            true
+        } catch (_: Exception) {
+            if (temp.exists()) {
+                if (active.exists()) active.deleteRecursively()
+                temp.copyRecursively(active, overwrite = true)
+                temp.deleteRecursively()
+            }
+            false
+        }
+    }
+
+    fun readExternalEngineVersion(engineId: String): String? {
+        val marker = File(externalEngineActiveDir(engineId), ".mediax_version")
+        return if (marker.isFile) runCatching { marker.readText().trim().takeIf { it.isNotBlank() } }.getOrNull() else null
+    }
+
+    fun appendEngineLog(message: String) {
+        runCatching {
+            externalLogsDir.mkdirs()
+            val logFile = File(externalLogsDir, "engine_manager.log")
+            if (logFile.exists() && logFile.length() > 512 * 1024L) {
+                logFile.writeText(logFile.readText().takeLast(256 * 1024))
+            }
+            logFile.appendText("${System.currentTimeMillis()} | $message\n")
+        }
+    }
+
+    fun externalStorageUsageBytes(): Long = dirSize(mediaxRootDir)
+
+    private fun externalFolderName(engineId: String): String = when (engineId) {
+        "yt_dlp", "yt-dlp" -> "yt-dlp"
+        "yt_dlp_ejs", "yt-dlp-ejs" -> "yt-dlp-ejs"
+        "gallery_dl", "gallery-dl" -> "gallery-dl"
+        "streamlink" -> "streamlink"
+        "you_get", "you-get" -> "you-get"
+        "aria2" -> "aria2"
+        else -> engineId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
     }
 }

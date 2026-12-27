@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.components.RepairConfirmationSheet
 import com.example.ui.components.RepairProgressSheet
+import com.example.ui.components.SetupConsentDialog
 import com.example.ui.screens.EngineDetailScreen
 import com.example.ui.screens.ExtractScreen
 import com.example.ui.screens.MediaPlayerScreen
@@ -142,6 +143,10 @@ private fun MediaXRoot(viewModel: MediaXViewModel = viewModel()) {
                             onClearHttpDiagnostic = viewModel::clearHttpDiagnostic,
                             onReportCopied = viewModel::notifyReportCopied,
                             onRunRuntimeSelfTest = viewModel::runEmbeddedRuntimeSelfTest,
+                            onOpenSetupConsent = viewModel::openSetupConsent,
+                            onRetryCoreSetup = viewModel::runAutomaticCoreSetup,
+                            onDismissSetupProgress = viewModel::dismissSetupProgress,
+                            onInstallOptionalEngine = viewModel::installOptionalEngine,
                         )
 
                         else -> ExtractScreen(
@@ -194,6 +199,16 @@ private fun MediaXRoot(viewModel: MediaXViewModel = viewModel()) {
                 RepairProgressSheet(
                     title = uiState.activeRepairTitle!!,
                     steps = uiState.repairSteps,
+                )
+            }
+
+            // One-time external engine download consent dialog (first launch)
+            val setupPlan = uiState.setupPlan
+            if (uiState.showSetupConsentDialog && setupPlan != null) {
+                SetupConsentDialog(
+                    plan = setupPlan,
+                    onAllowAndContinue = viewModel::acceptSetupConsent,
+                    onNotNow = viewModel::declineSetupConsent,
                 )
             }
 

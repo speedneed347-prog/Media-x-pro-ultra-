@@ -144,6 +144,8 @@ class DiagnosticEngine(
         expectedVaultChecksum: String,
         runtimeProbe: EmbeddedRuntimeProbeResult? = null,
         isRepairing: Boolean = false,
+        isInstalling: Boolean = false,
+        consentPending: Boolean = false,
     ): FullDiagnosticSnapshot = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val snapshotsByComponent = manifest.packages.map { it.id }.distinct()
@@ -626,7 +628,9 @@ class DiagnosticEngine(
         val score = (100 - criticalDeduction - warningDeduction).coerceIn(10, 100)
 
         val healthLevel = when {
+            isInstalling -> RuntimeHealthLevel.INSTALLING
             isRepairing -> RuntimeHealthLevel.REPAIRING
+            consentPending && (runtimeProbe == null || !runtimeProbe.isFullEngineReady) -> RuntimeHealthLevel.PENDING
             runtimeCriticalMissing.isNotEmpty() || !storage.engineWritable || !storage.vaultIntact -> RuntimeHealthLevel.UNHEALTHY
             engines.any { it.status == HealthStatus.CRITICAL } || depConflictFound -> RuntimeHealthLevel.UNHEALTHY
             runtimeProbe == null -> RuntimeHealthLevel.DEGRADED
@@ -636,7 +640,8 @@ class DiagnosticEngine(
 
         val overall = when (healthLevel) {
             RuntimeHealthLevel.HEALTHY -> HealthStatus.HEALTHY
-            RuntimeHealthLevel.DEGRADED, RuntimeHealthLevel.REPAIRING -> HealthStatus.WARNING
+            RuntimeHealthLevel.DEGRADED, RuntimeHealthLevel.REPAIRING, RuntimeHealthLevel.INSTALLING -> HealthStatus.WARNING
+            RuntimeHealthLevel.PENDING -> HealthStatus.UNKNOWN
             RuntimeHealthLevel.UNHEALTHY -> HealthStatus.CRITICAL
         }
 

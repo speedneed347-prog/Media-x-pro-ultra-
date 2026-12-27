@@ -87,6 +87,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
+import com.example.core.engine.EngineInstallState
+import com.example.core.manifest.UpstreamDeliveryMode
 import com.example.core.manifest.UpstreamEngineSources
 import com.example.core.security.TrustedKeyPin
 import com.example.data.local.DiagnosticReportEntity
@@ -98,6 +100,7 @@ import com.example.data.model.Repairability
 import com.example.data.model.RuntimeHealthLevel
 import com.example.ui.components.MetaRow
 import com.example.ui.components.SettingsSectionLabel
+import com.example.ui.components.SetupProgressCard
 import com.example.ui.components.StatusTag
 import com.example.ui.components.statusBg
 import com.example.ui.components.statusFg
@@ -144,6 +147,10 @@ fun RepairCenterScreen(
     onClearHttpDiagnostic: () -> Unit,
     onReportCopied: () -> Unit,
     onRunRuntimeSelfTest: () -> Unit,
+    onOpenSetupConsent: () -> Unit = {},
+    onRetryCoreSetup: () -> Unit = {},
+    onDismissSetupProgress: () -> Unit = {},
+    onInstallOptionalEngine: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -1079,7 +1086,120 @@ fun RepairCenterScreen(
                     }
                 }
 
-                // 7b. Diagnostics Info
+                // 7b. External Engines & On-Demand Downloads
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        SettingsSectionLabel("External Engines & Updates")
+                        TextButton(
+                            onClick = {
+                                if (uiState.consentState == com.example.core.engine.SetupConsentState.ACCEPTED) {
+                                    onRetryCoreSetup()
+                                } else {
+                                    onOpenSetupConsent()
+                                }
+                            },
+                            enabled = uiState.setupProgress?.isRunning != true,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("check_external_updates_button"),
+                        ) {
+                            Text(
+                                if (uiState.consentState == com.example.core.engine.SetupConsentState.ACCEPTED) "Check Updates" else "Run Setup",
+                            )
+                        }
+                    }
+                }
+                val activeSetup = uiState.setupProgress
+                if (activeSetup != null) {
+                    item {
+                        SetupProgressCard(
+                            progress = activeSetup,
+                            onRetry = onRetryCoreSetup,
+                            onDismiss = onDismissSetupProgress,
+                        )
+                    }
+                }
+                if (uiState.externalEngines.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            uiState.externalEngines.forEachIndexed { idx, rec ->
+                                val badgeFg = when (rec.state) {
+                                    EngineInstallState.READY -> sem.healthyFg
+                                    EngineInstallState.FAILED -> sem.errorFg
+                                    EngineInstallState.UPDATE_AVAILABLE,
+                                    EngineInstallState.DOWNLOADING,
+                                    EngineInstallState.VERIFYING,
+                                    EngineInstallState.INSTALLING,
+                                    -> MaterialTheme.colorScheme.primary
+                                    else -> sem.warningFg
+                                }
+                                val badgeBg = when (rec.state) {
+                                    EngineInstallState.READY -> sem.healthyBg
+                                    EngineInstallState.FAILED -> sem.errorBg
+                                    EngineInstallState.UPDATE_AVAILABLE,
+                                    EngineInstallState.DOWNLOADING,
+                                    EngineInstallState.VERIFYING,
+                                    EngineInstallState.INSTALLING,
+                                    -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> sem.warningBg
+                                }
+                                Surface(
+                                    shape = segmentedGroupShape(idx, uiState.externalEngines.size),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(rec.displayName, style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp))
+                                            Text(
+                                                text = rec.detail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        val canInstallOptional = !rec.isCore &&
+                                            rec.deliveryMode == UpstreamDeliveryMode.RUNTIME_PYTHON_WHEEL &&
+                                            rec.state != EngineInstallState.READY
+                                        if (canInstallOptional) {
+                                            FilledTonalButton(
+                                                onClick = { onInstallOptionalEngine(rec.id) },
+                                                enabled = uiState.installingOptionalEngineId == null,
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("install_optional_${rec.id}"),
+                                            ) {
+                                                Text(
+                                                    if (uiState.installingOptionalEngineId == rec.id) "Installing…" else "Install",
+                                                )
+                                            }
+                                        } else {
+                                            StatusTag(
+                                                label = rec.state.label,
+                                                fg = badgeFg,
+                                                bg = badgeBg,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 7c. Diagnostics Info
                 item { SettingsSectionLabel("Diagnostics Info") }
                 item {
                     Surface(
@@ -1095,6 +1215,7 @@ fun RepairCenterScreen(
                         ) {
                             MetaRow("App version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", mono = true)
                             MetaRow("Supported ABIs", android.os.Build.SUPPORTED_ABIS.joinToString(", "), mono = true)
+                            MetaRow("External storage", Formatters.bytes(uiState.externalStorageBytes), mono = true)
                             MetaRow(
                                 "Last update check",
                                 if (uiState.lastUpdateCheckMs > 0L) Formatters.timestamp(uiState.lastUpdateCheckMs) else "Not checked yet",
@@ -1265,6 +1386,7 @@ private fun HealthSummaryCard(
     val manualIssues = summary.realManualIssueCount
     val totalIssues = repairableIssues + manualIssues
     val healthLevel = when {
+        uiState.setupProgress?.isRunning == true -> RuntimeHealthLevel.INSTALLING
         uiState.isAutoHealing || uiState.isRepairRunning -> RuntimeHealthLevel.REPAIRING
         else -> summary.overallHealthLevel
     }
@@ -1272,16 +1394,20 @@ private fun HealthSummaryCard(
         RuntimeHealthLevel.HEALTHY -> sem.healthyFg
         RuntimeHealthLevel.DEGRADED -> sem.warningFg
         RuntimeHealthLevel.UNHEALTHY -> sem.errorFg
-        RuntimeHealthLevel.REPAIRING -> MaterialTheme.colorScheme.primary
+        RuntimeHealthLevel.INSTALLING, RuntimeHealthLevel.REPAIRING -> MaterialTheme.colorScheme.primary
+        RuntimeHealthLevel.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val iconBg = when (healthLevel) {
         RuntimeHealthLevel.HEALTHY -> sem.healthyBg
         RuntimeHealthLevel.DEGRADED -> sem.warningBg
         RuntimeHealthLevel.UNHEALTHY -> sem.errorBg
-        RuntimeHealthLevel.REPAIRING -> MaterialTheme.colorScheme.primaryContainer
+        RuntimeHealthLevel.INSTALLING, RuntimeHealthLevel.REPAIRING -> MaterialTheme.colorScheme.primaryContainer
+        RuntimeHealthLevel.PENDING -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val headline = when {
+        healthLevel == RuntimeHealthLevel.INSTALLING -> "Installing engines…"
         healthLevel == RuntimeHealthLevel.REPAIRING && manualIssues == 0 -> "Repairing engines…"
+        healthLevel == RuntimeHealthLevel.PENDING -> "Setup pending consent"
         healthLevel == RuntimeHealthLevel.HEALTHY && totalIssues == 0 -> "All engines healthy"
         healthLevel == RuntimeHealthLevel.UNHEALTHY && summary.criticalRuntimeMissingCount > 0 ->
             "${summary.criticalRuntimeMissingCount} critical engine(s) failed"
@@ -1312,14 +1438,14 @@ private fun HealthSummaryCard(
                 modifier = Modifier.size(52.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    if (uiState.isScanning || uiState.isAutoHealing || uiState.isRepairRunning) {
+                    if (uiState.isScanning || uiState.isAutoHealing || uiState.isRepairRunning || healthLevel == RuntimeHealthLevel.INSTALLING) {
                         CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp, color = iconFg)
                     } else {
                         Icon(
                             imageVector = when (healthLevel) {
                                 RuntimeHealthLevel.HEALTHY -> Icons.Outlined.CheckCircle
                                 RuntimeHealthLevel.DEGRADED, RuntimeHealthLevel.UNHEALTHY -> Icons.Outlined.WarningAmber
-                                RuntimeHealthLevel.REPAIRING -> Icons.Outlined.Info
+                                RuntimeHealthLevel.INSTALLING, RuntimeHealthLevel.REPAIRING, RuntimeHealthLevel.PENDING -> Icons.Outlined.Info
                             },
                             contentDescription = null,
                             tint = iconFg,
