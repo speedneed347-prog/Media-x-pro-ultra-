@@ -1,0 +1,726 @@
+"""
+MediaX Embedded CPython Downloader Engine (Chaquopy).
+
+Executes genuine yt-dlp, yt-dlp-ejs, gallery-dl, streamlink, you-get,
+QuickJS challenge runtime, and native FFmpeg/FFprobe binaries directly inside
+Android's app-private sandbox with zero Termux dependency.
+
+Security rules:
+- Never disables TLS / certificate verification.
+- Configures certifi CA bundle via SSL_CERT_FILE when available.
+- Never fabricates PO tokens, cookies, or fake success statuses.
+- Verifies real execution output (QuickJS expression result, FFmpeg null-mux
+  smoke test, FFprobe version check, and yt_dlp.YoutubeDL instantiation).
+"""
+
+import importlib
+import importlib.metadata
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import threading
+import traceback
+
+try:
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+except Exception:
+    pass
+
+_DIST_NAME_MAP = {
+    "yt_dlp": "yt-dlp",
+    "yt_dlp_ejs": "yt-dlp-ejs",
+    "gallery_dl": "gallery-dl",
+    "streamlink": "streamlink",
+    "you_get": "you-get",
+    "certifi": "certifi",
+    "mutagen": "mutagen",
+    "Cryptodome": "pycryptodomex",
+    "urllib3": "urllib3",
+    "websockets": "websockets",
+}
+
+_ELF_MACHINE_MAP = {
+    3: "x86",
+    40: "armeabi-v7a",
+    62: "x86_64",
+    183: "arm64-v8a",
+}
+
+_CANCEL_EVENT = threading.Event()
+
+
+def request_cancel():
+    """Signals cooperative cancellation to any active yt-dlp download."""
+    _CANCEL_EVENT.set()
+
+
+def reset_cancel():
+    """Clears cancellation flag before starting a new download."""
+    _CANCEL_EVENT.clear()
+
+
+def _inspect_elf_arch(path):
+    """Reads the ELF header machine field to verify native binary architecture."""
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(20)
+        if len(hdr) < 20 or hdr[:4] != b"\x7fELF":
+            return None
+        endian = "<" if hdr[5] == 1 else ">"
+        e_machine = struct.unpack(endian + "H", hdr[18:20])[0]
+        return _ELF_MACHINE_MAP.get(e_machine, f"elf-machine-{e_machine}")
+    except Exception:
+        return None
+
+
+def _resolve_module_version(module_name, mod):
+    ver = getattr(mod, "__version__", None)
+    if module_name == "yt_dlp" and hasattr(mod, "version"):
+        ver = getattr(mod.version, "__version__", ver)
+    elif module_name == "yt_dlp_ejs":
+        try:
+            ver_mod = importlib.import_module("yt_dlp_ejs._version")
+            ver = getattr(ver_mod, "__version__", None) or getattr(ver_mod, "version", ver)
+        except Exception:
+            pass
+    elif module_name == "gallery_dl":
+        try:
+            ver_mod = importlib.import_module("gallery_dl.version")
+            ver = getattr(ver_mod, "__version__", ver)
+        except Exception:
+            pass
+    elif module_name == "streamlink":
+        try:
+            ver_mod = importlib.import_module("streamlink._version")
+            ver = getattr(ver_mod, "__version__", ver)
+        except Exception:
+            pass
+    elif module_name == "you_get" and not ver:
+        try:
+            ver_mod = importlib.import_module("you_get.version")
+            ver = getattr(ver_mod, "__version__", ver)
+        except Exception:
+            pass
+    elif module_name == "Cryptodome" and not ver:
+        vinfo = getattr(mod, "version_info", None)
+        if isinstance(vinfo, (tuple, list)):
+            ver = ".".join(str(x) for x in vinfo)
+
+    if not ver:
+        dist_name = _DIST_NAME_MAP.get(module_name, module_name)
+        try:
+            ver = importlib.metadata.version(dist_name)
+        except Exception:
+            ver = None
+    return str(ver) if ver else None
+
+
+def _probe_import(module_name):
+    try:
+        mod = importlib.import_module(module_name)
+        ver = _resolve_module_version(module_name, mod)
+        extra = {}
+
+        if module_name == "yt_dlp":
+            # Verify YoutubeDL can actually be instantiated (not just an empty stub module)
+            ydl_cls = getattr(mod, "YoutubeDL", None)
+            if ydl_cls is None:
+                return {"ok": False, "version": ver, "error": "yt_dlp.YoutubeDL class missing"}
+            with ydl_cls({"quiet": True, "no_warnings": True, "skip_download": True}):
+                pass
+            if not ver:
+                return {"ok": False, "version": None, "error": "yt_dlp version could not be determined"}
+
+        if module_name == "yt_dlp_ejs":
+            mod_dir = os.path.dirname(os.path.abspath(getattr(mod, "__file__", "") or ""))
+            solver_core = os.path.join(mod_dir, "yt", "solver", "core.min.js")
+            solver_lib = os.path.join(mod_dir, "yt", "solver", "lib.min.js")
+            # Support zipped Chaquopy .imy resources via importlib.resources when disk path is inside archive
+            has_assets = os.path.isfile(solver_core) and os.path.isfile(solver_lib)
+            if not has_assets:
+                try:
+                    import importlib.resources as res
+                    solver_pkg = res.files("yt_dlp_ejs.yt.solver")
+                    core_ok = solver_pkg.joinpath("core.min.js").is_file()
+                    lib_ok = solver_pkg.joinpath("lib.min.js").is_file()
+                    has_assets = bool(core_ok and lib_ok)
+                except Exception:
+                    has_assets = False
+            extra["solver_assets_ok"] = has_assets
+            if not has_assets:
+                return {
+                    "ok": False,
+                    "version": ver,
+                    "error": "yt-dlp-ejs solver scripts (core.min.js / lib.min.js) missing",
+                    "solver_assets_ok": False,
+                }
+
+        return {
+            "ok": True,
+            "version": str(ver or "installed"),
+            "error": None,
+            **extra,
+        }
+    except Exception as exc:
+        return {"ok": False, "version": None, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _build_env(ld_library_path=None):
+    env = os.environ.copy()
+    if ld_library_path:
+        existing = env.get("LD_LIBRARY_PATH", "")
+        parts = [p for p in (ld_library_path.split(":") + existing.split(":")) if p]
+        seen = set()
+        deduped = []
+        for p in parts:
+            if p not in seen:
+                seen.add(p)
+                deduped.append(p)
+        env["LD_LIBRARY_PATH"] = ":".join(deduped)
+    return env
+
+
+def _probe_binary(binary_path, args, ld_library_path=None, expected_stdout=None, timeout_sec=8):
+    if not binary_path:
+        return {"ok": False, "version": None, "path": None, "error": "Binary path not provided"}
+    if not os.path.exists(binary_path):
+        return {"ok": False, "version": None, "path": binary_path, "error": "File does not exist"}
+    if not os.access(binary_path, os.X_OK):
+        return {"ok": False, "version": None, "path": binary_path, "error": "File is not executable (+x missing)"}
+    arch = _inspect_elf_arch(binary_path)
+    try:
+        proc = subprocess.run(
+            [binary_path] + list(args),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout_sec,
+            check=False,
+            env=_build_env(ld_library_path),
+        )
+        out = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+        err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        combined = (out or err).splitlines()
+        first_line = combined[0][:160] if combined else f"exit={proc.returncode}"
+        ok = proc.returncode == 0
+        error_msg = None if ok else (err[:240] or out[:240] or f"exit={proc.returncode}")
+
+        if ok and expected_stdout is not None and out != expected_stdout:
+            ok = False
+            error_msg = f"Unexpected output: expected '{expected_stdout}', got '{out[:80]}'"
+
+        return {
+            "ok": ok,
+            "version": first_line,
+            "path": binary_path,
+            "arch": arch,
+            "stdout": out[:200],
+            "exit_code": proc.returncode,
+            "error": error_msg,
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "version": None, "path": binary_path, "arch": arch, "error": f"Execution timed out after {timeout_sec}s"}
+    except Exception as exc:
+        return {"ok": False, "version": None, "path": binary_path, "arch": arch, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _probe_ffmpeg_with_smoke(ffmpeg_path, ld_library_path=None):
+    ver = _probe_binary(ffmpeg_path, ["-hide_banner", "-version"], ld_library_path)
+    if not ver.get("ok"):
+        ver["smoke_ok"] = False
+        ver["smoke_detail"] = ver.get("error") or "version check failed"
+        return ver
+
+    # Harmless in-memory media-processing smoke test: generate 0.1s silence and discard via null muxer
+    smoke = _probe_binary(
+        ffmpeg_path,
+        ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "0.1", "-f", "null", "-"],
+        ld_library_path,
+        timeout_sec=10,
+    )
+    ver["smoke_ok"] = bool(smoke.get("ok"))
+    ver["smoke_detail"] = (
+        "Null-mux audio processing test passed"
+        if smoke.get("ok")
+        else f"Media smoke test failed: {smoke.get('error')}"
+    )
+    if not smoke.get("ok"):
+        ver["ok"] = False
+        ver["error"] = ver["smoke_detail"]
+    return ver
+
+
+def _probe_quickjs(quickjs_path, ld_library_path=None):
+    if not quickjs_path:
+        return {"ok": False, "version": None, "path": None, "eval_ok": False, "error": "QuickJS binary path not provided"}
+    qjs_res = _probe_binary(quickjs_path, ["-e", "print(1+1)"], ld_library_path, expected_stdout="2")
+    if not qjs_res.get("ok") and os.path.exists(quickjs_path):
+        alt = _probe_binary(quickjs_path, ["--eval", "print(1+1)"], ld_library_path, expected_stdout="2")
+        if alt.get("ok"):
+            qjs_res = alt
+    qjs_res["eval_ok"] = bool(qjs_res.get("ok"))
+    if qjs_res.get("ok"):
+        qjs_res["version"] = f"eval(1+1)={qjs_res.get('stdout', '2')}"
+    return qjs_res
+
+
+def get_ytdlp_version():
+    import yt_dlp
+    return str(yt_dlp.version.__version__)
+
+
+def probe_runtime(ffmpeg_path=None, ffprobe_path=None, quickjs_path=None, ld_library_path=None):
+    """
+    Executes real Python imports, yt_dlp.YoutubeDL instantiation, yt-dlp-ejs solver asset checks,
+    QuickJS expression evaluation (asserting output == '2'), FFmpeg version + null-mux test,
+    and FFprobe execution inside the installed APK. Never returns manifest-only success states.
+    """
+    qjs_res = _probe_quickjs(quickjs_path, ld_library_path)
+    ffmpeg_res = _probe_ffmpeg_with_smoke(ffmpeg_path, ld_library_path)
+    ffprobe_res = _probe_binary(ffprobe_path, ["-hide_banner", "-version"], ld_library_path)
+
+    result = {
+        "python": {
+            "ok": True,
+            "version": sys.version.split()[0],
+            "executable": sys.executable,
+            "platform": sys.platform,
+        },
+        "packages": {
+            "yt_dlp": _probe_import("yt_dlp"),
+            "yt_dlp_ejs": _probe_import("yt_dlp_ejs"),
+            "gallery_dl": _probe_import("gallery_dl"),
+            "streamlink": _probe_import("streamlink"),
+            "you_get": _probe_import("you_get"),
+            "certifi": _probe_import("certifi"),
+            "mutagen": _probe_import("mutagen"),
+            "Cryptodome": _probe_import("Cryptodome"),
+            "urllib3": _probe_import("urllib3"),
+            "websockets": _probe_import("websockets"),
+        },
+        "binaries": {
+            "ffmpeg": ffmpeg_res,
+            "ffprobe": ffprobe_res,
+            "quickjs": qjs_res,
+        },
+    }
+    return json.dumps(result)
+
+
+def probe_gallery_dl(url):
+    """Real gallery-dl extractor adapter: reports version and whether a URL is supported."""
+    try:
+        import gallery_dl
+        from gallery_dl import extractor as gdl_extractor
+        ver = _resolve_module_version("gallery_dl", gallery_dl) or "unknown"
+        extr = gdl_extractor.find(url)
+        if extr is None:
+            return json.dumps({
+                "ok": False,
+                "engine": "gallery_dl",
+                "version": ver,
+                "supported": False,
+                "error": "URL is not supported by gallery-dl extractors.",
+            })
+        return json.dumps({
+            "ok": True,
+            "engine": "gallery_dl",
+            "version": ver,
+            "supported": True,
+            "category": getattr(extr, "category", "unknown"),
+            "subcategory": getattr(extr, "subcategory", ""),
+        })
+    except Exception as exc:
+        return json.dumps({
+            "ok": False,
+            "engine": "gallery_dl",
+            "version": None,
+            "supported": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        })
+
+
+def probe_streamlink(url):
+    """Real Streamlink adapter: reports version and lists genuinely available streams."""
+    try:
+        import streamlink
+        ver = _resolve_module_version("streamlink", streamlink) or "unknown"
+        streams = streamlink.streams(url)
+        if not streams:
+            return json.dumps({
+                "ok": False,
+                "engine": "streamlink",
+                "version": ver,
+                "streams": [],
+                "error": "No playable streams found by Streamlink for this URL.",
+            })
+        return json.dumps({
+            "ok": True,
+            "engine": "streamlink",
+            "version": ver,
+            "streams": sorted(list(streams.keys())),
+        })
+    except Exception as exc:
+        return json.dumps({
+            "ok": False,
+            "engine": "streamlink",
+            "version": None,
+            "streams": [],
+            "error": f"{type(exc).__name__}: {exc}",
+        })
+
+
+def probe_you_get(url):
+    """Real you-get adapter: reports version and honest site resolution status."""
+    try:
+        import you_get
+        from you_get import common as yg_common
+        ver = _resolve_module_version("you_get", you_get) or "unknown"
+        site, _ = yg_common.url_to_module(url)
+        site_name = getattr(site, "__name__", None) or "unsupported"
+        supported = site_name != "you_get.extractors.universal"
+        return json.dumps({
+            "ok": True,
+            "engine": "you_get",
+            "version": ver,
+            "module": site_name,
+            "supported": supported,
+        })
+    except Exception as exc:
+        return json.dumps({
+            "ok": False,
+            "engine": "you_get",
+            "version": None,
+            "supported": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        })
+
+
+def _extract_http_status(msg):
+    if not msg:
+        return None
+    m = re.search(r"HTTP Error\s+(\d{3})", msg, re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"\b(403|404|410|429|500|502|503)\b", msg)
+    if m2:
+        return int(m2.group(1))
+    return None
+
+
+def _base_ytdlp_opts(ffmpeg_path=None, quickjs_path=None, cookies_file=None, ld_library_path=None):
+    if ld_library_path:
+        existing = os.environ.get("LD_LIBRARY_PATH", "")
+        if ld_library_path not in existing.split(":"):
+            os.environ["LD_LIBRARY_PATH"] = f"{ld_library_path}:{existing}" if existing else ld_library_path
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "no_color": True,
+        "nocheckcertificate": False,  # Always enforce TLS verification
+        "socket_timeout": 20,
+        "retries": 3,
+        "fragment_retries": 3,
+        "continuedl": True,
+    }
+    if ffmpeg_path and os.path.exists(ffmpeg_path):
+        opts["ffmpeg_location"] = ffmpeg_path
+    if quickjs_path and os.path.exists(quickjs_path):
+        opts["js_runtimes"] = {"quickjs": {"path": quickjs_path}}
+    if cookies_file and os.path.exists(cookies_file) and os.path.getsize(cookies_file) > 0:
+        opts["cookiefile"] = cookies_file
+    return opts
+
+
+def _build_format_label(fmt):
+    height = fmt.get("height") or 0
+    fps = fmt.get("fps")
+    vcodec = fmt.get("vcodec") or "none"
+    acodec = fmt.get("acodec") or "none"
+    ext = (fmt.get("ext") or "mp4").upper()
+    if vcodec == "none" and acodec != "none":
+        abr = int(fmt.get("abr") or 0)
+        return f"Audio Only ({ext}{f' {abr}k' if abr > 0 else ''})"
+    tier = (
+        "4K UHD" if height >= 2160 else
+        "1440p QHD" if height >= 1440 else
+        "1080p Full HD" if height >= 1080 else
+        "720p HD" if height >= 720 else
+        "480p SD" if height >= 480 else
+        f"{height}p" if height > 0 else
+        fmt.get("format_note") or "Original"
+    )
+    fps_suffix = f" {int(round(fps))}fps" if fps and fps > 35 else ""
+    merged = " + Audio" if (vcodec != "none" and acodec == "none") else ""
+    return f"{tier}{fps_suffix} ({ext}{merged})"
+
+
+def extract_media(url, ffmpeg_path=None, quickjs_path=None, cookies_file=None, ld_library_path=None):
+    """
+    Runs real yt-dlp extraction (metadata + all available formats from 144p to 4K + audio).
+    Returns JSON dict with ok=True or structured error diagnostics.
+    """
+    try:
+        import yt_dlp
+    except Exception as exc:
+        return json.dumps({
+            "ok": False,
+            "stage": "Import yt_dlp",
+            "extractor": "yt_dlp",
+            "engine_version": "unavailable",
+            "http_status": None,
+            "error": f"Failed to import yt_dlp: {exc}",
+        })
+
+    opts = _base_ytdlp_opts(ffmpeg_path, quickjs_path, cookies_file, ld_library_path)
+    opts["skip_download"] = True
+    opts["extract_flat"] = False
+
+    engine_ver = str(yt_dlp.version.__version__)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if not info:
+                return json.dumps({
+                    "ok": False,
+                    "stage": "Metadata Extraction",
+                    "extractor": "yt_dlp",
+                    "engine_version": engine_ver,
+                    "http_status": None,
+                    "error": "yt-dlp returned empty metadata for this URL.",
+                })
+
+            is_playlist = info.get("_type") == "playlist" and bool(info.get("entries"))
+            playlist_count = 0
+            target = info
+            if is_playlist:
+                entries = [e for e in info.get("entries", []) if e]
+                playlist_count = len(entries)
+                if not entries:
+                    return json.dumps({
+                        "ok": False,
+                        "stage": "Playlist Extraction",
+                        "extractor": info.get("extractor") or "yt_dlp",
+                        "engine_version": engine_ver,
+                        "http_status": None,
+                        "error": "Playlist contains no accessible entries.",
+                    })
+                target = entries[0]
+
+            raw_formats = target.get("formats") or []
+            has_ffmpeg = bool(ffmpeg_path and os.path.exists(ffmpeg_path))
+            formatted = []
+            seen_heights = set()
+
+            video_only_or_muxed = [
+                f for f in raw_formats
+                if f.get("vcodec") and f.get("vcodec") != "none" and f.get("url")
+            ]
+            video_only_or_muxed.sort(
+                key=lambda f: (
+                    f.get("height") or 0,
+                    1 if (f.get("acodec") and f.get("acodec") != "none") else 0,
+                    f.get("tbr") or 0,
+                ),
+                reverse=True,
+            )
+
+            for f in video_only_or_muxed:
+                h = int(f.get("height") or 0)
+                w = int(f.get("width") or 0)
+                key = (h, f.get("ext") or "mp4", bool(f.get("acodec") and f.get("acodec") != "none"))
+                if h > 0 and (h in seen_heights and len([x for x in formatted if x["height_px"] == h]) >= 2):
+                    continue
+                if key in seen_heights:
+                    continue
+                seen_heights.add(h)
+                seen_heights.add(key)
+
+                fid = str(f.get("format_id") or "")
+                needs_merge = (not f.get("acodec") or f.get("acodec") == "none") and has_ffmpeg
+                selector = f"{fid}+bestaudio/best" if needs_merge else fid
+                size_bytes = f.get("filesize") or f.get("filesize_approx")
+                tbr = f.get("tbr")
+                duration_sec = target.get("duration")
+                if not size_bytes and tbr and duration_sec:
+                    size_bytes = int((float(tbr) * 1000.0 / 8.0) * float(duration_sec))
+
+                formatted.append({
+                    "id": selector,
+                    "label": _build_format_label(f),
+                    "resolution": f"{w}×{h}" if (w > 0 and h > 0) else (f"{h}p" if h > 0 else "Auto"),
+                    "height_px": h,
+                    "width_px": w,
+                    "container": "MP4" if needs_merge else (f.get("ext") or "mp4").upper(),
+                    "codecs": f"{f.get('vcodec') or ''}/{f.get('acodec') or 'none'}",
+                    "bitrate_bps": int(float(tbr) * 1000.0) if tbr else None,
+                    "estimated_size_bytes": int(size_bytes) if size_bytes else None,
+                    "frame_rate": float(f["fps"]) if f.get("fps") else None,
+                    "is_audio_only": False,
+                    "download_url": f.get("url") or url,
+                    "protocol": f.get("protocol") or "https",
+                    "needs_merge": needs_merge,
+                    "source_tag": "yt-dlp + FFmpeg merge" if needs_merge else "yt-dlp direct",
+                })
+
+            audio_formats = [
+                f for f in raw_formats
+                if (not f.get("vcodec") or f.get("vcodec") == "none")
+                and f.get("acodec") and f.get("acodec") != "none"
+                and f.get("url")
+            ]
+            audio_formats.sort(key=lambda f: f.get("abr") or f.get("tbr") or 0, reverse=True)
+            if audio_formats:
+                af = audio_formats[0]
+                asize = af.get("filesize") or af.get("filesize_approx")
+                formatted.append({
+                    "id": str(af.get("format_id") or "bestaudio"),
+                    "label": _build_format_label(af),
+                    "resolution": "Audio Only",
+                    "height_px": -1,
+                    "width_px": 0,
+                    "container": (af.get("ext") or "m4a").upper(),
+                    "codecs": str(af.get("acodec") or "audio"),
+                    "bitrate_bps": int(float(af.get("abr") or 128) * 1000.0),
+                    "estimated_size_bytes": int(asize) if asize else None,
+                    "frame_rate": None,
+                    "is_audio_only": True,
+                    "download_url": af.get("url") or url,
+                    "protocol": af.get("protocol") or "https",
+                    "needs_merge": False,
+                    "source_tag": "yt-dlp audio",
+                })
+
+            subs = list((target.get("subtitles") or {}).keys())[:10]
+            duration_ms = int(float(target["duration"]) * 1000) if target.get("duration") else None
+
+            return json.dumps({
+                "ok": True,
+                "source_url": url,
+                "title": target.get("title") or info.get("title") or "Untitled Media",
+                "site_name": target.get("extractor_key") or target.get("extractor") or "yt-dlp",
+                "extractor": target.get("extractor") or info.get("extractor") or "yt-dlp",
+                "engine_version": engine_ver,
+                "description": (target.get("description") or "")[:300],
+                "thumbnail_url": target.get("thumbnail"),
+                "duration_ms": duration_ms,
+                "uploader": target.get("uploader") or target.get("channel") or "",
+                "is_playlist": is_playlist,
+                "playlist_count": playlist_count,
+                "subtitles": subs,
+                "formats": formatted,
+            })
+    except Exception as exc:
+        msg = str(exc)
+        return json.dumps({
+            "ok": False,
+            "stage": "Metadata Extraction",
+            "extractor": "yt_dlp",
+            "engine_version": engine_ver,
+            "http_status": _extract_http_status(msg),
+            "error": msg[:600],
+            "traceback": traceback.format_exc()[-500:],
+        })
+
+
+class _DownloadCancelled(Exception):
+    pass
+
+
+def download_media(
+    url,
+    format_selector,
+    output_dir,
+    safe_title,
+    ffmpeg_path=None,
+    quickjs_path=None,
+    cookies_file=None,
+    progress_callback=None,
+    ld_library_path=None,
+):
+    """
+    Executes a real yt-dlp download with resume support, FFmpeg audio+video merging,
+    cooperative cancellation, and live progress callbacks into Kotlin.
+    """
+    import yt_dlp
+
+    reset_cancel()
+    os.makedirs(output_dir, exist_ok=True)
+    saved_paths = []
+
+    def _hook(d):
+        if _CANCEL_EVENT.is_set():
+            raise _DownloadCancelled("Download cancelled by user")
+        status = d.get("status")
+        if status == "finished":
+            fn = d.get("filename")
+            if fn:
+                saved_paths.append(fn)
+        if progress_callback is not None:
+            try:
+                downloaded = int(d.get("downloaded_bytes") or 0)
+                total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+                speed = int(d.get("speed") or 0)
+                eta = int(d.get("eta") or -1)
+                progress_callback.onProgress(str(status or "downloading"), downloaded, total, speed, eta)
+            except Exception:
+                pass
+
+    opts = _base_ytdlp_opts(ffmpeg_path, quickjs_path, cookies_file, ld_library_path)
+    opts["format"] = format_selector or "bestvideo+bestaudio/best"
+    opts["outtmpl"] = os.path.join(output_dir, f"{safe_title}_%(id)s.%(ext)s")
+    opts["progress_hooks"] = [_hook]
+    opts["noplaylist"] = True
+    if ffmpeg_path and os.path.exists(ffmpeg_path) and "+" in (format_selector or ""):
+        opts["merge_output_format"] = "mp4"
+
+    engine_ver = str(yt_dlp.version.__version__)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            final_path = None
+            requested = info.get("requested_downloads") or []
+            if requested and requested[0].get("filepath"):
+                final_path = requested[0]["filepath"]
+            if not final_path and saved_paths:
+                final_path = saved_paths[-1]
+            if not final_path:
+                final_path = ydl.prepare_filename(info)
+
+            if not final_path or not os.path.exists(final_path) or os.path.getsize(final_path) <= 0:
+                return json.dumps({
+                    "ok": False,
+                    "stage": "Verify Saved Media",
+                    "engine_version": engine_ver,
+                    "http_status": None,
+                    "error": f"Download finished but output file is missing or empty: {final_path}",
+                })
+
+            return json.dumps({
+                "ok": True,
+                "file_path": final_path,
+                "size_bytes": os.path.getsize(final_path),
+                "engine_version": engine_ver,
+                "extractor": info.get("extractor") or "yt-dlp",
+            })
+    except _DownloadCancelled:
+        return json.dumps({
+            "ok": False,
+            "stage": "Cancelled",
+            "engine_version": engine_ver,
+            "http_status": None,
+            "cancelled": True,
+            "error": "Download cancelled by user.",
+        })
+    except Exception as exc:
+        msg = str(exc)
+        return json.dumps({
+            "ok": False,
+            "stage": "Media Download",
+            "engine_version": engine_ver,
+            "http_status": _extract_http_status(msg),
+            "error": msg[:600],
+        })

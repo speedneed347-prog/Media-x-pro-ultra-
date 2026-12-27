@@ -1,0 +1,338 @@
+{
+  "algorithm": "SHA256withECDSA",
+  "generatedAtEpochMs": 1798369200000,
+  "httpsEndpoint": "https://updates.mediax.invalid/v2/manifest.json",
+  "keyId": "3EC5E1E906B3977D",
+  "manifestVersion": "2026.12.27-r4",
+  "minAppVersionCode": 1,
+  "packages": [
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/python_runtime_pkgs-3.11.8.zip",
+      "category": "RUNTIME",
+      "channel": "previous",
+      "description": "Pure-Python module manifests for certifi, mutagen, pycryptodomex, websockets, and urllib3.",
+      "fileHashes": {
+        "certifi.mod.json": "958381d6f3a7aca5d8a1a0f7ac5b47f7a1de5b6b9afe7adb6ca12c81738eb501",
+        "modules_index.json": "a1d72c0e88dee78d24b0699414da620e83aa13944654e32f3338acb230125e57",
+        "mutagen.mod.json": "caf03ec6d10183b9463726986d4121a214bf2420023683aba479a573cbbe794b",
+        "pycryptodomex.mod.json": "cdaeb22ac926f79f9576b9feef83a9130e61b91b988be09ac96038a180a65f78",
+        "urllib3.mod.json": "64366c2d85bb9070ed73142449002ece8445e20ca0aa963acd69e3d3b24e979a",
+        "websockets.mod.json": "e67657ac69bf2af61e8027745570654c43d960e4bfe4cc5a32815f22ce52eea2"
+      },
+      "id": "python_runtime_pkgs",
+      "name": "Embedded Python Packages",
+      "requires": {},
+      "sha256": "718d2ff6b58afd25693bc80ae89bc8250f5908a7580f8dc976e8efe5e89591b3",
+      "signature": "MEUCIQDvs7u95of8bXcDRchEkUdE0X5E6S9it39eUeobWdMmhwIgZKnSH2MxHXtc0c+FPNVOVHfCebHk8eLevx1rg34MrMc=",
+      "sizeBytes": 1256,
+      "updateType": "INCREMENTAL",
+      "version": "3.11.8"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/python_runtime_pkgs-3.11.9.zip",
+      "category": "RUNTIME",
+      "channel": "stable",
+      "description": "Pure-Python module manifests for certifi, mutagen, pycryptodomex, websockets, and urllib3.",
+      "fileHashes": {
+        "certifi.mod.json": "d0ce2b442ad3954e037aca26a448abc88ab0aaa2400595a19354bc975fe2a7fd",
+        "modules_index.json": "a1d72c0e88dee78d24b0699414da620e83aa13944654e32f3338acb230125e57",
+        "mutagen.mod.json": "cd20f9fb9829ea19d5c11f0ed174050a8e91173026d3edeab74cba8e6fb13638",
+        "pycryptodomex.mod.json": "4713efc9661ec0fdff1e8b0bf93af8ddaea9a99192194393f6eda092fa09ed32",
+        "urllib3.mod.json": "e37be871367d5391002404111647d5c14db976d3151c7a162a3e2644036c53bd",
+        "websockets.mod.json": "bc205e9f05e1beb0149ac6010897a65e37ae3f4df6def332ca385e29774b2c49"
+      },
+      "id": "python_runtime_pkgs",
+      "name": "Embedded Python Packages",
+      "requires": {},
+      "sha256": "bf09d7ad7e3cb74919e9043c2f15ed54b79455592ff05b0ca1c56ba4c30bc485",
+      "signature": "MEUCIQCWd/Oo3hlbRs2HVV6hdiJD+n5V5HPtZ2MCDYfKboj8mAIgdwassTO5969NdpeozB8TGcG6mc9q1mxkCk+eaiiaOZk=",
+      "sizeBytes": 1285,
+      "updateType": "INCREMENTAL",
+      "version": "3.11.9"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/yt_dlp-2025.02.19.zip",
+      "category": "ENGINE",
+      "channel": "previous",
+      "description": "Core yt-dlp metadata resolver definitions, format selector rules, and signature dispatch tables.",
+      "fileHashes": {
+        "engine.json": "c8870ebf642bec2f29e9180ede612f300fec3a4c58bed51ef4db842271d10404",
+        "format_rules.json": "29be32770fd49b72d07ad4d2141f9d72a048092591afe9dec3bba257bc194900"
+      },
+      "id": "yt_dlp",
+      "name": "yt-dlp Engine",
+      "requires": {
+        "extractor_modules": ">=2.4.0",
+        "python_runtime_pkgs": ">=3.11.8"
+      },
+      "sha256": "5835b5ff5967ed5006dc90a56268db33ed095b79efa67d9a7656bfede9a345d9",
+      "signature": "MEQCIHzoouRXhUNzVmGWyafV1Vq/USKGYEyhRGX9Dpnt+VTfAiAiBfpfu5hEr2DnYzvRUhJtTTEbMT2p7HpF7OyS+TflmQ==",
+      "sizeBytes": 413,
+      "updateType": "INCREMENTAL",
+      "version": "2025.02.19"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/yt_dlp-2025.04.18.zip",
+      "category": "ENGINE",
+      "channel": "stable",
+      "description": "Core yt-dlp metadata resolver definitions, format selector rules, and signature dispatch tables.",
+      "fileHashes": {
+        "engine.json": "ff5cb5f7bc308b591cbc20595d2ebebdec5d59d3801b81c735db7ad647323375",
+        "format_rules.json": "113ca3e8ec227bb16aefaf761d148a3279d61dea46f46de7f45c84813ae7f083"
+      },
+      "id": "yt_dlp",
+      "name": "yt-dlp Engine",
+      "requires": {
+        "extractor_modules": ">=2.4.0",
+        "python_runtime_pkgs": ">=3.11.8"
+      },
+      "sha256": "4ac2420f2901ac9ecde2eaf03c47e929a7fea0e611322f874be0a7c4fce19390",
+      "signature": "MEQCIFxo3Un+Gpdsy6lOuSTp1Lpi95l8KLQzupdh2FULogZyAiA8GXxzyDE+xvY2CWXpKPC/nbJ7+sAtZq4uOPjIoQMp9w==",
+      "sizeBytes": 435,
+      "updateType": "INCREMENTAL",
+      "version": "2025.04.18"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/gallery_dl-1.28.4.zip",
+      "category": "ENGINE",
+      "channel": "previous",
+      "description": "Image gallery traversal rules, filename sanitizers, and rate-limit backoff configs.",
+      "fileHashes": {
+        "backoff_policy.json": "93793752826e7b915f3dfbcdf3859696eef070e191a4ebb700b2b39d38d8a2fc",
+        "engine.json": "b962b0718b232abf465888aaddf760325f77268356e260b3c54b556a22febef4"
+      },
+      "id": "gallery_dl",
+      "name": "gallery-dl Engine",
+      "requires": {
+        "python_runtime_pkgs": ">=3.11.8"
+      },
+      "sha256": "aa2512ae3c3450db57597ac48b7f37b82b6cd4b62c297a8fc812ad1921d5ef0d",
+      "signature": "MEUCIArLnEGdHut+AJyNbvLEfUpo8THkp+UwoFDvWkoLgm5ZAiEA8an5GQxlOhqqZIVg5Z5wOsDLh26ZoTWBUPlxE3UJHEA=",
+      "sizeBytes": 349,
+      "updateType": "FULL",
+      "version": "1.28.4"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/gallery_dl-1.29.2.zip",
+      "category": "ENGINE",
+      "channel": "stable",
+      "description": "Image gallery traversal rules, filename sanitizers, and rate-limit backoff configs.",
+      "fileHashes": {
+        "backoff_policy.json": "76f44abc966c3b70edd78b2a8b5bdd4fa1b559e1d78d3a2042e61de4b004e202",
+        "engine.json": "e63fe970a69174f519d3a55600c000fa2590c4619347fcaeb2f2158012b48385"
+      },
+      "id": "gallery_dl",
+      "name": "gallery-dl Engine",
+      "requires": {
+        "python_runtime_pkgs": ">=3.11.8"
+      },
+      "sha256": "f05cf4941a4c93c2e0d2178c237cbb5a8609b9b4523ccfa08ae9a38a6f2ddf57",
+      "signature": "MEQCIFE2uFc+TPBKt8w10szVqncvZtx2j3TeSqIDES1KHwQhAiAMggvSKg1KHv7RFNrB7SXLEG5FMK8YGTPdWQQKHpJpyA==",
+      "sizeBytes": 367,
+      "updateType": "FULL",
+      "version": "1.29.2"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/streamlink-7.0.0.zip",
+      "category": "ENGINE",
+      "channel": "previous",
+      "description": "Live HLS/DASH playlist parser settings, low-latency segment rules, and plugin table.",
+      "fileHashes": {
+        "engine.json": "b810840842d2eaa65e7344c3c014cae2fa8908d2c7661d57b15fa854ebdd8e30",
+        "hls_tuning.json": "c7bcf990afe7d2d6063bb36126107e4b6f6af1481937b4e395a48bbf1b1fe1fe"
+      },
+      "id": "streamlink",
+      "name": "Streamlink Engine",
+      "requires": {
+        "python_runtime_pkgs": ">=3.11.8"
+      },
+      "sha256": "f6d799191e5d6bdb18743e81a07942468ef1b13390b0e1a9e369e674e9bd3d27",
+      "signature": "MEQCIClhRN4UZ3LdKTIfHnXf/uFBrKDP54570RVJRnY3VQ/fAiBM42KLi28luaovsy5HbxkByqrjkdxNi9hZnmYzY/gRvw==",
+      "sizeBytes": 334,
+      "updateType": "INCREMENTAL",
+      "version": "7.0.0"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/streamlink-7.1.3.zip",
+      "category": "ENGINE",
+      "channel": "stable",
+      "description": "Live HLS/DASH playlist parser settings, low-latency segment rules, and plugin table.",
+      "fileHashes": {
+        "engine.json": "717381d759d466faf9c5b86590a721746f4fea8b94ad7d76e23769a29d2b67f8",
+        "hls_tuning.json": "00aa2ff1d7c7c2599b313ae2d75fce89c308e486f749b07abbff3bee16e63ea8"
+      },
+      "id": "streamlink",
+      "name": "Streamlink Engine",
+      "requires": {
+        "python_runtime_pkgs": ">=3.11.8"
+      },
+      "sha256": "c61d690b4ff03ac77bb45294fd2da150191c485437b5045215394ff00f282c0c",
+      "signature": "MEQCIFxanzFbYWTdVpLrhNtNiydVd0B5sUXFwgmyFkBRbU0oAiAfe2fIYAHI18n0VPKQj2vA2ncGt+JduFU6L/STptEcmg==",
+      "sizeBytes": 364,
+      "updateType": "INCREMENTAL",
+      "version": "7.1.3"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/you_get-0.4.1650.zip",
+      "category": "ENGINE",
+      "channel": "previous",
+      "description": "Fallback lightweight media URL resolver definitions and site map tables.",
+      "fileHashes": {
+        "engine.json": "cf198ba96d139ced137c0470c27c0f4742a0c0b386f2dfdfed57795e63b8e5c9"
+      },
+      "id": "you_get",
+      "name": "you-get Engine",
+      "requires": {
+        "python_runtime_pkgs": ">=3.11.8"
+      },
+      "sha256": "3cb3183e7e7a66a34c14581a057859aacb7cd298f02c31917c43962fc6f399f3",
+      "signature": "MEUCIDBeRWKWFndL0/JaXjQhy66zHYi9uMSLIa0nzKt5CY6dAiEAqNbPl5XrkW8cl+RhuzFsE4CjUtyTJmKxZHAggboRL4E=",
+      "sizeBytes": 185,
+      "updateType": "FULL",
+      "version": "0.4.1650"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/you_get-0.4.1710.zip",
+      "category": "ENGINE",
+      "channel": "stable",
+      "description": "Fallback lightweight media URL resolver definitions and site map tables.",
+      "fileHashes": {
+        "engine.json": "9967505ca06e1d59805ecfe8aeeec3ac2a318c6ec9982082597ff787d6fa2a9e"
+      },
+      "id": "you_get",
+      "name": "you-get Engine",
+      "requires": {
+        "python_runtime_pkgs": ">=3.11.8"
+      },
+      "sha256": "bf8d0cf12bea5c4d3ef56a30289f955b86ad90568da72d61a49ad18454aa8689",
+      "signature": "MEUCIFkvgzniZYZn2E4Mek9c1rb4R7NvvK1YdnAtaVRLDO5zAiEAudhkqMYd/YHF+WYaOdclYoAwJhZY4c0ZmbBCVgmzd3g=",
+      "sizeBytes": 185,
+      "updateType": "FULL",
+      "version": "0.4.1710"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/extractor_modules-2.4.0.zip",
+      "category": "EXTRACTOR",
+      "channel": "previous",
+      "description": "Declarative site URL matcher regexes, JSON-LD selectors, and adaptive stream rules.",
+      "fileHashes": {
+        "extractors.json": "21b9a978f5a782b75870889b96a0ed9e81a336a82035c08bf245dc7edea8978b"
+      },
+      "id": "extractor_modules",
+      "name": "Extractor Modules",
+      "requires": {},
+      "sha256": "ee36376ca91ae6be1487d5c89b2e7d1995596b466f2706de0cdeb9477a302676",
+      "signature": "MEQCIFkiuIr9mQ7bXYFJk9AX78MRFwDEGkz9Yz5YkPiZNaemAiBywUueET/FEhNzaCe1C3aFaxnysLuK+ICRm7hv7DLvQQ==",
+      "sizeBytes": 569,
+      "updateType": "INCREMENTAL",
+      "version": "2.4.0"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/extractor_modules-2.6.1.zip",
+      "category": "EXTRACTOR",
+      "channel": "stable",
+      "description": "Declarative site URL matcher regexes, JSON-LD selectors, and adaptive stream rules.",
+      "fileHashes": {
+        "extractors.json": "8314f6248c45e4ae01a06ee4d826b29b4ad02f71509383739d829b2ea014ec3e"
+      },
+      "id": "extractor_modules",
+      "name": "Extractor Modules",
+      "requires": {},
+      "sha256": "afb81a5dd58cb9477fb41c6779c095a2c2ba80311d29d680e67bff0245887bca",
+      "signature": "MEQCIG3VHubAKlO8QWE5+YNC3PNJx0HeN53Cs6CcH8kqe7CLAiBsbL4XX0IfMBu1Y2N48fxqRGCw9h+arVxkGCR89IXSMg==",
+      "sizeBytes": 740,
+      "updateType": "INCREMENTAL",
+      "version": "2.6.1"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/ffmpeg_profiles-7.0.2.zip",
+      "category": "MEDIA",
+      "channel": "previous",
+      "description": "FFmpeg/FFprobe muxer profiles, codec compatibility tables, and container probe presets (data-only).",
+      "fileHashes": {
+        "codecs.json": "652be9202f0d1981f48a5e78837e12d00ab270c9b315faf538844e1a911d9dcf",
+        "profiles.json": "3debb247691c891a6b3d93b8dd8d1eff90d318bdd5df62442bb1e1d8ecf4d45e"
+      },
+      "id": "ffmpeg_profiles",
+      "name": "FFmpeg Config & Profiles",
+      "requires": {
+        "engine_configs": ">=1.3.0"
+      },
+      "sha256": "75e6dfc4a0c545de07eff0f11df82cd8507f08c6d379a803961b733a8bb16300",
+      "signature": "MEUCIQCb/JuMtQroOaHwLSbLo/cWNCwF0XzViHGvWlDZeysp0AIgL1tetkTQc8uye6ETqQAoIMe27P8Nph2REBmLR4j/5Mw=",
+      "sizeBytes": 522,
+      "updateType": "INCREMENTAL",
+      "version": "7.0.2"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/ffmpeg_profiles-7.1.1.zip",
+      "category": "MEDIA",
+      "channel": "stable",
+      "description": "FFmpeg/FFprobe muxer profiles, codec compatibility tables, and container probe presets (data-only).",
+      "fileHashes": {
+        "codecs.json": "a31ed02e82db8e13eaab32cdebd8b6bb9cd91c5a2f217424597c158fb9a05999",
+        "profiles.json": "37ac007cc866141ebd1f20be467189918ec3e7cab5308ec0f5a402c1d85145c8"
+      },
+      "id": "ffmpeg_profiles",
+      "name": "FFmpeg Config & Profiles",
+      "requires": {
+        "engine_configs": ">=1.3.0"
+      },
+      "sha256": "7bcfafd241c5f91292031f2fe3f1c404afcbc8a9c42bc5608507dd42da09d556",
+      "signature": "MEUCIQCQjXaVuvdBiwybSnzSX75i2qPbEIZvTCQMb06he95QZwIgZ2lU7XPlwCLwJ/mM64s6pgTOwww01sqUpPsELQLyC94=",
+      "sizeBytes": 584,
+      "updateType": "INCREMENTAL",
+      "version": "7.1.1"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/engine_configs-1.3.0.zip",
+      "category": "CONFIG",
+      "channel": "previous",
+      "description": "TLS policy, HTTPS-only update endpoint, retry backoff, and download vault protection settings.",
+      "fileHashes": {
+        "global.json": "7c41defe7aef629209aff3b30095c2944f4c446de39d977e8169dbee67a51e58"
+      },
+      "id": "engine_configs",
+      "name": "Global Engine Config",
+      "requires": {},
+      "sha256": "b74013cc2281fa982a3d740e3b78d6bac7137dfa084c617d1bcd9dec51b5dec3",
+      "signature": "MEUCICvoKYWJL5m26YOX2yp+3gc4kWKljfuL5dcVgBhcbsXuAiEAuPCbQrQ3HoBqW+62AHau28Bq9XC3idh/mSLKzlA/gGg=",
+      "sizeBytes": 238,
+      "updateType": "INCREMENTAL",
+      "version": "1.3.0"
+    },
+    {
+      "abi": "universal",
+      "assetFile": "recovery/packages/engine_configs-1.4.2.zip",
+      "category": "CONFIG",
+      "channel": "stable",
+      "description": "TLS policy, HTTPS-only update endpoint, retry backoff, and download vault protection settings.",
+      "fileHashes": {
+        "global.json": "dfe453a8f21759671b17e86489e2146cfa555388c4bdbe37e5674cad26b8f451"
+      },
+      "id": "engine_configs",
+      "name": "Global Engine Config",
+      "requires": {},
+      "sha256": "46476b2536a42e2f4d76d691cdf3d48c45140612dbd6a050be8f2d2da639ba9a",
+      "signature": "MEYCIQD5P5SvP4H954gFGEcg0RmbcxvUXXBvVFCnKqo7/q6kKgIhALvM1s/Ej82NEyD6HGStCxFXYacldSy+Iaj9jf17geWg",
+      "sizeBytes": 261,
+      "updateType": "INCREMENTAL",
+      "version": "1.4.2"
+    }
+  ]
+}

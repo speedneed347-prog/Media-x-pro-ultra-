@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">MediaX</string>
+    <string name="tagline">Media Extractor &amp; Auto-Healing Engine</string>
+    <string name="nav_extract">Extract</string>
+    <string name="nav_health">Health</string>
+    <string name="nav_engines">Engines</string>
+    <string name="nav_diagnostics">Diagnostics</string>
+    <string name="nav_history">History</string>
+    <string name="nav_security">Security</string>
+    <string name="action_scan_system">Scan Now</string>
+    <string name="action_repair_all">Repair All</string>
+    <string name="action_repair">Repair</string>
+    <string name="action_update">Update</string>
+    <string name="action_rollback">Rollback</string>
+    <string name="action_verify">Verify</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm_repair">Verify &amp; Repair</string>
+    <string name="action_confirm_rollback">Confirm Rollback</string>
+    <string name="action_open_settings">Open App Settings</string>
+    <string name="action_play">Play</string>
+    <string name="action_preview">Preview</string>
+    <string name="action_open_local_media">Open local video</string>
+    <string name="action_delete">Delete</string>
+    <string name="dialog_delete_title">Delete media?</string>
+    <string name="cd_health_hero">System health status summary</string>
+    <string name="cd_empty_history">No repair events yet</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_copy_report">Copy diagnostic report</string>
+    <string name="cd_engine_icon">Engine component icon</string>
+    <string name="cd_refresh_network">Run network probe</string>
+    <string name="cd_paste_url">Paste link from clipboard</string>
+    <string name="cd_clear_url">Clear URL input</string>
+    <string name="cd_media_thumbnail">Extracted media thumbnail</string>
+    <string name="cd_security">Open Trust &amp; Security</string>
+    <string name="cd_open_repair_center">Open Settings, System Health &amp; Repair Center</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "MediaX",
+  "description": "Self-diagnosing and self-repairing media engine console with signed package verification, atomic updates, offline recovery, and automatic rollback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
