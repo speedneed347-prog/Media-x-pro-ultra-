@@ -19,6 +19,7 @@ import com.example.core.diagnostics.RuntimeCapabilitySnapshot
 import com.example.core.diagnostics.ValidationStatus
 import com.example.core.engine.EngineBootstrapManager
 import com.example.core.engine.EngineInstallOutcome
+import com.example.core.engine.EngineInstallState
 import com.example.core.engine.ExternalEngineRecord
 import com.example.core.engine.SetupConsentState
 import com.example.core.engine.SetupProgressState
@@ -229,7 +230,6 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
             val manifest = manifestRepo.loadVerifiedOfflineManifest()
             val vaultHash = diagnosticEngine.bootstrapIfNeeded(manifest)
             val net = manifestRepo.probeNetwork(TrustedKeyPin.MANIFEST_ENDPOINT_HTTPS)
-            recordUpdateCheckTimestamp(net.checkedAtEpochMs)
             val initialSnapshot = diagnosticEngine.runFullScan(
                 manifest = manifest,
                 networkTelemetry = net,
@@ -264,6 +264,7 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
 
             viewModelScope.launch {
                 val probe = withContext(Dispatchers.IO) { pythonBridge.probeRuntime() }
+                withContext(Dispatchers.IO) { bootstrapManager.verifyPendingRestarts(probe) }
                 recordSuccessfulHealthCheckIfReady(probe)
                 val updatedSnapshot = diagnosticEngine.runFullScan(
                     manifest = manifest,
@@ -285,6 +286,11 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                         externalEngines = bootstrapManager.listEngineRecords(probe),
                         externalStorageBytes = fileStore.externalStorageUsageBytes(),
                     )
+                }
+
+                // Trigger official PyPI update check on app open if consented and >= 6 hours since last check.
+                if (bootstrapManager.shouldRunStartupUpdateCheck()) {
+                    runAutomaticCoreSetup()
                 }
             }
 
@@ -355,6 +361,9 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     null
                 }
+                val updatedRecords = bootstrapManager.listEngineRecords(probe)
+                val hasPendingRestart = updatedRecords.any { it.state == EngineInstallState.PENDING_RESTART }
+                val latestCheckMs = bootstrapManager.readLastUpdateCheckMs()
                 _uiState.update {
                     it.copy(
                         runtimeProbe = probe,
@@ -362,14 +371,15 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                         engines = refreshed?.engines ?: it.engines,
                         storage = refreshed?.storage ?: it.storage,
                         summary = refreshed?.summary ?: it.summary,
-                        externalEngines = bootstrapManager.listEngineRecords(probe),
+                        externalEngines = updatedRecords,
                         externalStorageBytes = fileStore.externalStorageUsageBytes(),
-                        lastBannerMessage = if (probe.isFullEngineReady) {
-                            "MediaX setup complete — all core engines verified."
-                        } else {
-                            "Setup finished with warnings — check Diagnostics."
+                        lastUpdateCheckMs = latestCheckMs,
+                        lastBannerMessage = when {
+                            hasPendingRestart -> "Engine update downloaded — restart MediaX to activate & verify."
+                            probe.isFullEngineReady -> "MediaX setup & update check complete."
+                            else -> "Setup finished with warnings — check Diagnostics."
                         },
-                        lastBannerIsError = !probe.isFullEngineReady,
+                        lastBannerIsError = !probe.isFullEngineReady && !hasPendingRestart,
                     )
                 }
             }.onFailure { err ->
@@ -1146,7 +1156,11 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
     fun exportMediaToDeviceDownloads(item: DownloadedMediaEntity) {
         viewModelScope.launch {
             val mime = MediaMimeHelper.mimeForContainer(item.container)
-            val displayName = "${item.title.replace(Regex("[^a-zA-Z0-9._ -]"), "_").take(50)}_${item.resolution.replace("×", "x")}.${item.container.lowercase()}"
+            val safeExportBase = MediaDownloadManager.truncateUtf8Bytes(
+                MediaDownloadManager.sanitizeFilename(item.title),
+                maxBytes = 100,
+            ).ifBlank { "mediax_video" }
+            val displayName = "${safeExportBase}_${item.resolution.replace("×", "x")}.${item.container.lowercase()}"
             val result = downloadManager.exportToDeviceDownloads(item.filePath, displayName, mime)
             result.onSuccess { msg ->
                 dao.markMediaExported(item.id)

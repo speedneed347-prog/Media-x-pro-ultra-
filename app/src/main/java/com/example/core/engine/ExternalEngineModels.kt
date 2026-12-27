@@ -14,6 +14,7 @@ enum class EngineInstallState(val label: String) {
     VERIFYING("Verifying"),
     INSTALLING("Installing"),
     READY("Ready"),
+    PENDING_RESTART("Restart required"),
     UPDATE_AVAILABLE("Update available"),
     REPAIRING("Repairing"),
     FAILED("Failed"),

@@ -1,12 +1,16 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -162,6 +166,32 @@ fun ExtractScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             onOpenLocalMedia(uri, resolveDisplayName(context, uri))
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // Always proceed with download even if notification permission is denied.
+        onDownloadSelected()
+    }
+
+    val startDownloadWithOptionalNotifPrompt: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val prefs = context.getSharedPreferences("mediax_prefs", Context.MODE_PRIVATE)
+            val alreadyGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            val alreadyAsked = prefs.getBoolean("notif_permission_asked", false)
+            if (!alreadyGranted && !alreadyAsked) {
+                prefs.edit().putBoolean("notif_permission_asked", true).apply()
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                onDownloadSelected()
+            }
+        } else {
+            onDownloadSelected()
         }
     }
 
@@ -655,7 +685,7 @@ fun ExtractScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Button(
-                                        onClick = onDownloadSelected,
+                                        onClick = startDownloadWithOptionalNotifPrompt,
                                         enabled = uiState.activeDownload?.status != DownloadTaskStatus.DOWNLOADING &&
                                             uiState.activeDownload?.status != DownloadTaskStatus.TRANSCODING &&
                                             uiState.activeDownload?.status != DownloadTaskStatus.SAVING,

@@ -413,6 +413,46 @@ class EngineFileStore(
         }
     }
 
+    fun hasExternalBackup(engineId: String): Boolean {
+        val backup = externalEngineBackupDir(engineId)
+        return backup.exists() && !backup.listFiles().isNullOrEmpty()
+    }
+
+    /**
+     * Removes a broken external engine override (`active/`) so Chaquopy stops
+     * importing it from `files/mediax/engines/` and falls back to the real
+     * APK-bundled package (if present). Preserves a forensic copy in logs.
+     */
+    fun disableExternalEngineToBundledFallback(engineId: String): Boolean {
+        val active = externalEngineActiveDir(engineId)
+        if (!active.exists()) return false
+        return try {
+            val deleted = active.deleteRecursively()
+            appendEngineLog("FALLBACK_BUNDLED $engineId: removed broken external override (deleted=$deleted)")
+            deleted
+        } catch (e: Exception) {
+            appendEngineLog("FALLBACK_BUNDLED_ERR $engineId: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Restores an external engine after a failed verification/update:
+     * 1) Prefer restoring the previous verified wheel backup from `backups/<id>`
+     * 2) Otherwise, if an APK-bundled copy exists, remove the broken external override
+     * Returns "backup", "bundled", or "none".
+     */
+    fun restoreExternalEngineWithFallback(engineId: String, hasBundledFallback: Boolean): String {
+        if (rollbackExternalEngine(engineId)) {
+            appendEngineLog("ROLLBACK_BACKUP $engineId: restored previous verified wheel backup")
+            return "backup"
+        }
+        if (hasBundledFallback && disableExternalEngineToBundledFallback(engineId)) {
+            return "bundled"
+        }
+        return "none"
+    }
+
     fun readExternalEngineVersion(engineId: String): String? {
         val marker = File(externalEngineActiveDir(engineId), ".mediax_version")
         return if (marker.isFile) runCatching { marker.readText().trim().takeIf { it.isNotBlank() } }.getOrNull() else null

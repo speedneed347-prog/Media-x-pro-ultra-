@@ -1175,6 +1175,7 @@ fun RepairCenterScreen(
                                 val badgeFg = when (rec.state) {
                                     EngineInstallState.READY -> sem.healthyFg
                                     EngineInstallState.FAILED -> sem.errorFg
+                                    EngineInstallState.PENDING_RESTART -> sem.warningFg
                                     EngineInstallState.UPDATE_AVAILABLE,
                                     EngineInstallState.DOWNLOADING,
                                     EngineInstallState.VERIFYING,
@@ -1185,6 +1186,7 @@ fun RepairCenterScreen(
                                 val badgeBg = when (rec.state) {
                                     EngineInstallState.READY -> sem.healthyBg
                                     EngineInstallState.FAILED -> sem.errorBg
+                                    EngineInstallState.PENDING_RESTART -> sem.warningBg
                                     EngineInstallState.UPDATE_AVAILABLE,
                                     EngineInstallState.DOWNLOADING,
                                     EngineInstallState.VERIFYING,
@@ -1216,7 +1218,8 @@ fun RepairCenterScreen(
                                         }
                                         val canInstallOptional = !rec.isCore &&
                                             rec.deliveryMode == UpstreamDeliveryMode.RUNTIME_PYTHON_WHEEL &&
-                                            rec.state != EngineInstallState.READY
+                                            rec.state != EngineInstallState.READY &&
+                                            rec.state != EngineInstallState.PENDING_RESTART
                                         if (canInstallOptional) {
                                             FilledTonalButton(
                                                 onClick = { onInstallOptionalEngine(rec.id) },

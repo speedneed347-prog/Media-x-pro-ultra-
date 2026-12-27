@@ -86,6 +86,26 @@ class MediaDownloadForegroundService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        sendBroadcast(Intent(BROADCAST_CANCEL_DOWNLOAD).setPackage(packageName))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        _serviceStatus.value = ForegroundServiceStatus(
+            isRunning = false,
+            title = "",
+            text = "Stopped (time limit reached)",
+            progress = -1,
+            foregroundType = "dataSync",
+            lastUpdatedMs = System.currentTimeMillis(),
+        )
+        postTimeoutNotification()
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         _serviceStatus.value = _serviceStatus.value.copy(
             isRunning = false,
@@ -93,6 +113,32 @@ class MediaDownloadForegroundService : Service() {
             lastUpdatedMs = System.currentTimeMillis(),
         )
         super.onDestroy()
+    }
+
+    private fun postTimeoutNotification() {
+        runCatching {
+            ensureChannel()
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openPi = PendingIntent.getActivity(
+                this,
+                2,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("Download paused")
+                .setContentText("Background time limit reached. Open MediaX to retry or resume.")
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .setContentIntent(openPi)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(TIMEOUT_NOTIFICATION_ID, notif)
+        }
     }
 
     private fun ensureChannel() {
@@ -154,6 +200,7 @@ class MediaDownloadForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "mediax_downloads"
         private const val NOTIFICATION_ID = 4201
+        private const val TIMEOUT_NOTIFICATION_ID = 4202
         const val ACTION_START = "com.example.action.DOWNLOAD_START"
         const val ACTION_UPDATE = "com.example.action.DOWNLOAD_UPDATE"
         const val ACTION_STOP = "com.example.action.DOWNLOAD_STOP"

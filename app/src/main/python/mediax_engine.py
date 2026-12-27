@@ -51,16 +51,147 @@ _ELF_MACHINE_MAP = {
 }
 
 _CANCEL_EVENT = threading.Event()
+_DOWNLOAD_LOCK = threading.Lock()
+_ACTIVE_DOWNLOAD_RUNNING = threading.Event()
+_ACTIVE_PROCS_LOCK = threading.Lock()
+_ACTIVE_PROCS = set()
+
+
+def _kill_proc_after_grace(proc, grace_sec=0.5):
+    try:
+        proc.wait(timeout=grace_sec)
+    except Exception:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
 
 
 def request_cancel():
-    """Signals cooperative cancellation to any active yt-dlp download."""
+    """Signals cancellation to active yt-dlp download and immediately terminates active FFmpeg/subprocesses."""
     _CANCEL_EVENT.set()
+    with _ACTIVE_PROCS_LOCK:
+        procs = list(_ACTIVE_PROCS)
+    for proc in procs:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                threading.Thread(
+                    target=_kill_proc_after_grace,
+                    args=(proc, 0.5),
+                    daemon=True,
+                ).start()
+        except Exception:
+            pass
+
+
+def is_download_active():
+    """Returns True while a download or FFmpeg merge is currently running."""
+    return _ACTIVE_DOWNLOAD_RUNNING.is_set()
+
+
+def is_module_loaded(module_name):
+    """Returns True if module_name is already imported in sys.modules."""
+    return bool(module_name and module_name in sys.modules)
 
 
 def reset_cancel():
-    """Clears cancellation flag before starting a new download."""
+    """Clears cancellation flag only when no prior download/merge is still winding down."""
+    if _ACTIVE_DOWNLOAD_RUNNING.is_set():
+        return False
     _CANCEL_EVENT.clear()
+    return True
+
+
+def _cleanup_partial_files(output_dir, safe_title, extra_paths=None):
+    """Deletes partial/temp/intermediate stream artifacts matching safe_title after cancel."""
+    removed = 0
+    if extra_paths:
+        for p in extra_paths:
+            try:
+                if p and os.path.isfile(p) and (
+                    p.endswith(".part")
+                    or p.endswith(".ytdl")
+                    or p.endswith(".temp")
+                    or ".temp." in os.path.basename(p).lower()
+                    or re.search(r"\.f\d+\.(mp4|webm|m4a|mkv|mov|ogg|opus)$", p, re.IGNORECASE)
+                ):
+                    os.remove(p)
+                    removed += 1
+            except Exception:
+                pass
+    try:
+        if not output_dir or not os.path.isdir(output_dir) or not safe_title:
+            return removed
+        for name in os.listdir(output_dir):
+            if not name.startswith(safe_title):
+                continue
+            lower = name.lower()
+            is_partial = (
+                lower.endswith(".part")
+                or lower.endswith(".ytdl")
+                or lower.endswith(".temp")
+                or ".part-frag" in lower
+                or ".temp." in lower
+                or re.search(r"\.f\d+\.(mp4|webm|m4a|mkv|mov|ogg|opus)$", lower)
+            )
+            if is_partial:
+                full = os.path.join(output_dir, name)
+                if os.path.isfile(full):
+                    try:
+                        os.remove(full)
+                        removed += 1
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return removed
+
+
+class _TrackedPopenScope:
+    """Temporarily wraps subprocess.Popen while a download/merge is active so FFmpeg can be killed on cancel."""
+
+    def __init__(self):
+        self._orig_popen = None
+
+    def __enter__(self):
+        self._orig_popen = subprocess.Popen
+        orig_popen = self._orig_popen
+
+        class _TrackedPopen(orig_popen):
+            def __init__(inner_self, *args, **kwargs):
+                if _CANCEL_EVENT.is_set():
+                    raise _DownloadCancelled("Download cancelled before starting subprocess")
+                super().__init__(*args, **kwargs)
+                with _ACTIVE_PROCS_LOCK:
+                    _ACTIVE_PROCS.add(inner_self)
+
+            def wait(inner_self, timeout=None):
+                try:
+                    return super().wait(timeout=timeout)
+                finally:
+                    if inner_self.poll() is not None:
+                        with _ACTIVE_PROCS_LOCK:
+                            _ACTIVE_PROCS.discard(inner_self)
+
+            def communicate(inner_self, input=None, timeout=None):
+                try:
+                    return super().communicate(input=input, timeout=timeout)
+                finally:
+                    if inner_self.poll() is not None:
+                        with _ACTIVE_PROCS_LOCK:
+                            _ACTIVE_PROCS.discard(inner_self)
+
+        subprocess.Popen = _TrackedPopen
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._orig_popen is not None:
+            subprocess.Popen = self._orig_popen
+        with _ACTIVE_PROCS_LOCK:
+            _ACTIVE_PROCS.clear()
+        return False
 
 
 def _inspect_elf_arch(path):
@@ -682,70 +813,90 @@ def download_media(
 ):
     """
     Executes a real yt-dlp download with resume support, FFmpeg audio+video merging,
-    cooperative cancellation, and live progress callbacks into Kotlin.
+    immediate subprocess cancellation, partial-file cleanup, and live progress callbacks.
     """
-    import yt_dlp
+    if not _DOWNLOAD_LOCK.acquire(blocking=False):
+        return json.dumps({
+            "ok": False,
+            "stage": "Busy",
+            "engine_version": "unknown",
+            "http_status": None,
+            "cancelled": False,
+            "error": "Previous download or merge is still stopping. Please wait a moment and try again.",
+        })
 
-    reset_cancel()
-    os.makedirs(output_dir, exist_ok=True)
+    _ACTIVE_DOWNLOAD_RUNNING.set()
     saved_paths = []
-
-    def _hook(d):
-        if _CANCEL_EVENT.is_set():
-            raise _DownloadCancelled("Download cancelled by user")
-        status = d.get("status")
-        if status == "finished":
-            fn = d.get("filename")
-            if fn:
-                saved_paths.append(fn)
-        if progress_callback is not None:
-            try:
-                downloaded = int(d.get("downloaded_bytes") or 0)
-                total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
-                speed = int(d.get("speed") or 0)
-                eta = int(d.get("eta") or -1)
-                progress_callback.onProgress(str(status or "downloading"), downloaded, total, speed, eta)
-            except Exception:
-                pass
-
-    opts = _base_ytdlp_opts(ffmpeg_path, quickjs_path, cookies_file, ld_library_path)
-    opts["format"] = format_selector or "bestvideo+bestaudio/best"
-    opts["outtmpl"] = os.path.join(output_dir, f"{safe_title}_%(id)s.%(ext)s")
-    opts["progress_hooks"] = [_hook]
-    opts["noplaylist"] = True
-    if ffmpeg_path and os.path.exists(ffmpeg_path) and "+" in (format_selector or ""):
-        opts["merge_output_format"] = "mp4"
-
-    engine_ver = str(yt_dlp.version.__version__)
+    engine_ver = "unknown"
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            final_path = None
-            requested = info.get("requested_downloads") or []
-            if requested and requested[0].get("filepath"):
-                final_path = requested[0]["filepath"]
-            if not final_path and saved_paths:
-                final_path = saved_paths[-1]
-            if not final_path:
-                final_path = ydl.prepare_filename(info)
+        import yt_dlp
+        engine_ver = str(yt_dlp.version.__version__)
+        _CANCEL_EVENT.clear()
+        os.makedirs(output_dir, exist_ok=True)
 
-            if not final_path or not os.path.exists(final_path) or os.path.getsize(final_path) <= 0:
+        def _hook(d):
+            if _CANCEL_EVENT.is_set():
+                raise _DownloadCancelled("Download cancelled by user")
+            status = d.get("status")
+            if status == "finished":
+                fn = d.get("filename")
+                if fn:
+                    saved_paths.append(fn)
+            if progress_callback is not None:
+                try:
+                    downloaded = int(d.get("downloaded_bytes") or 0)
+                    total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+                    speed = int(d.get("speed") or 0)
+                    eta = int(d.get("eta") or -1)
+                    progress_callback.onProgress(str(status or "downloading"), downloaded, total, speed, eta)
+                except Exception:
+                    pass
+
+        def _pp_hook(d):
+            if _CANCEL_EVENT.is_set():
+                raise _DownloadCancelled("Download cancelled during post-processing")
+
+        opts = _base_ytdlp_opts(ffmpeg_path, quickjs_path, cookies_file, ld_library_path)
+        opts["format"] = format_selector or "bestvideo+bestaudio/best"
+        opts["outtmpl"] = os.path.join(output_dir, f"{safe_title}_%(id)s.%(ext)s")
+        opts["progress_hooks"] = [_hook]
+        opts["postprocessor_hooks"] = [_pp_hook]
+        opts["noplaylist"] = True
+        if ffmpeg_path and os.path.exists(ffmpeg_path) and "+" in (format_selector or ""):
+            opts["merge_output_format"] = "mp4"
+
+        with _TrackedPopenScope():
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                if _CANCEL_EVENT.is_set():
+                    raise _DownloadCancelled("Download cancelled by user")
+                final_path = None
+                requested = info.get("requested_downloads") or []
+                if requested and requested[0].get("filepath"):
+                    final_path = requested[0]["filepath"]
+                if not final_path and saved_paths:
+                    final_path = saved_paths[-1]
+                if not final_path:
+                    final_path = ydl.prepare_filename(info)
+
+                if not final_path or not os.path.exists(final_path) or os.path.getsize(final_path) <= 0:
+                    return json.dumps({
+                        "ok": False,
+                        "stage": "Verify Saved Media",
+                        "engine_version": engine_ver,
+                        "http_status": None,
+                        "error": f"Download finished but output file is missing or empty: {final_path}",
+                    })
+
                 return json.dumps({
-                    "ok": False,
-                    "stage": "Verify Saved Media",
+                    "ok": True,
+                    "file_path": final_path,
+                    "size_bytes": os.path.getsize(final_path),
                     "engine_version": engine_ver,
-                    "http_status": None,
-                    "error": f"Download finished but output file is missing or empty: {final_path}",
+                    "extractor": info.get("extractor") or "yt-dlp",
                 })
-
-            return json.dumps({
-                "ok": True,
-                "file_path": final_path,
-                "size_bytes": os.path.getsize(final_path),
-                "engine_version": engine_ver,
-                "extractor": info.get("extractor") or "yt-dlp",
-            })
     except _DownloadCancelled:
+        _cleanup_partial_files(output_dir, safe_title, saved_paths)
         return json.dumps({
             "ok": False,
             "stage": "Cancelled",
@@ -756,6 +907,16 @@ def download_media(
         })
     except Exception as exc:
         msg = str(exc)
+        if _CANCEL_EVENT.is_set():
+            _cleanup_partial_files(output_dir, safe_title, saved_paths)
+            return json.dumps({
+                "ok": False,
+                "stage": "Cancelled",
+                "engine_version": engine_ver,
+                "http_status": None,
+                "cancelled": True,
+                "error": "Download cancelled by user.",
+            })
         return json.dumps({
             "ok": False,
             "stage": "Media Download",
@@ -763,3 +924,8 @@ def download_media(
             "http_status": _extract_http_status(msg),
             "error": msg[:600],
         })
+    finally:
+        if _CANCEL_EVENT.is_set():
+            _cleanup_partial_files(output_dir, safe_title, saved_paths)
+        _ACTIVE_DOWNLOAD_RUNNING.clear()
+        _DOWNLOAD_LOCK.release()

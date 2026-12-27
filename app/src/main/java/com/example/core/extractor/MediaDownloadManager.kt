@@ -75,7 +75,7 @@ class MediaDownloadManager(
         manifest: SignedManifest? = null,
         onProgress: (ActiveDownloadState) -> Unit,
     ): ActiveDownloadState = withContext(Dispatchers.IO) {
-        val safeBase = sanitizeFilename(mediaTitle).take(60).ifBlank { "mediax_video" }
+        val safeBase = truncateUtf8Bytes(sanitizeFilename(mediaTitle), maxBytes = 120).ifBlank { "mediax_video" }
         val resTag = format.resolution.replace("×", "x").replace(" ", "_").lowercase(Locale.ROOT)
         val ext = format.container.lowercase(Locale.ROOT).ifBlank { "mp4" }
         val fileName = "${safeBase}_${resTag}_${System.currentTimeMillis() % 10000}.$ext"
@@ -292,11 +292,13 @@ class MediaDownloadManager(
             finalState
         } catch (e: kotlinx.coroutines.CancellationException) {
             if (outFile.exists()) outFile.delete()
+            cleanupPartialFiles(fileStore.vaultDir, "${safeBase}_${resTag}")
             val cancelled = state.copy(status = DownloadTaskStatus.CANCELLED, errorMessage = "Download cancelled")
             onProgress(cancelled)
             throw e
         } catch (e: HttpAccessDeniedException) {
             if (outFile.exists()) outFile.delete()
+            cleanupPartialFiles(fileStore.vaultDir, "${safeBase}_${resTag}")
             val helper = http403Repair ?: YouTube403SelfRepair(fileStore, authStore)
             val report = helper.diagnose(
                 stage = FailureStage.MEDIA_DOWNLOAD,
@@ -316,6 +318,7 @@ class MediaDownloadManager(
             failed
         } catch (e: Exception) {
             if (outFile.exists()) outFile.delete()
+            cleanupPartialFiles(fileStore.vaultDir, "${safeBase}_${resTag}")
             val failed = state.copy(
                 status = DownloadTaskStatus.FAILED,
                 errorMessage = e.message ?: "Download failed",
@@ -571,7 +574,81 @@ class MediaDownloadManager(
         }
     }
 
-    private fun sanitizeFilename(raw: String): String {
-        return raw.replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().replace(Regex("\\s+"), "_")
+    companion object {
+        private val INVALID_FILENAME_CHARS = Regex("[^\\p{L}\\p{M}\\p{N}._ -]+")
+        private val WHITESPACE_RUN = Regex("\\s+")
+        private val UNDERSCORE_RUN = Regex("_+")
+        private val INTERMEDIATE_STREAM_RE = Regex("\\.f\\d+\\.(mp4|webm|m4a|mkv|mov|ogg|opus)$", RegexOption.IGNORE_CASE)
+
+        /**
+         * Preserves Unicode letters, combining marks (e.g., Bengali matras), and digits
+         * while removing filesystem-invalid characters and control characters.
+         */
+        fun sanitizeFilename(raw: String): String {
+            val cleaned = raw
+                .replace(INVALID_FILENAME_CHARS, "_")
+                .trim()
+                .replace(WHITESPACE_RUN, "_")
+                .replace(UNDERSCORE_RUN, "_")
+                .trim('.', '_', '-', ' ')
+            return cleaned.ifBlank { "mediax_video" }
+        }
+
+        /**
+         * Truncates a string to at most [maxBytes] UTF-8 bytes without splitting
+         * multi-byte code points or detaching combining marks from their base character.
+         */
+        fun truncateUtf8Bytes(input: String, maxBytes: Int): String {
+            if (maxBytes <= 0 || input.isEmpty()) return ""
+            val sb = StringBuilder()
+            var usedBytes = 0
+            var i = 0
+            while (i < input.length) {
+                val clusterStart = i
+                val firstCp = input.codePointAt(i)
+                i += Character.charCount(firstCp)
+                while (i < input.length) {
+                    val nextCp = input.codePointAt(i)
+                    val type = Character.getType(nextCp)
+                    val isCombining = type == Character.NON_SPACING_MARK.toInt() ||
+                        type == Character.COMBINING_SPACING_MARK.toInt() ||
+                        type == Character.ENCLOSING_MARK.toInt()
+                    if (!isCombining) break
+                    i += Character.charCount(nextCp)
+                }
+                val cluster = input.substring(clusterStart, i)
+                val clusterBytes = cluster.toByteArray(Charsets.UTF_8).size
+                if (usedBytes + clusterBytes > maxBytes) break
+                sb.append(cluster)
+                usedBytes += clusterBytes
+            }
+            return sb.toString().trimEnd('.', '_', '-', ' ')
+        }
+
+        /**
+         * Deletes incomplete yt-dlp / FFmpeg merge artifacts matching [safeBasePrefix]
+         * without disturbing any completed user files.
+         */
+        fun cleanupPartialFiles(dir: File, safeBasePrefix: String): Int {
+            if (!dir.isDirectory || safeBasePrefix.isBlank()) return 0
+            var deletedCount = 0
+            val files = dir.listFiles().orEmpty()
+            for (f in files) {
+                if (!f.isFile) continue
+                val name = f.name
+                if (!name.startsWith(safeBasePrefix)) continue
+                val lower = name.lowercase(Locale.ROOT)
+                val isPartial = lower.endsWith(".part") ||
+                    lower.endsWith(".ytdl") ||
+                    lower.endsWith(".temp") ||
+                    lower.contains(".part-frag") ||
+                    lower.contains(".temp.") ||
+                    INTERMEDIATE_STREAM_RE.containsMatchIn(lower)
+                if (isPartial && runCatching { f.delete() }.getOrDefault(false)) {
+                    deletedCount++
+                }
+            }
+            return deletedCount
+        }
     }
 }

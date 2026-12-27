@@ -8,14 +8,24 @@ import com.example.core.manifest.UpstreamDeliveryMode
 import com.example.core.manifest.UpstreamEngineSources
 import com.example.core.runtime.EmbeddedPythonBridge
 import com.example.core.runtime.EmbeddedRuntimeProbeResult
+import com.example.core.runtime.PythonInitState
 import com.example.core.security.CryptoVerifier
 import com.example.core.storage.EngineFileStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class DependencyResolutionReport(
+    val installedDeps: List<String> = emptyList(),
+    val skippedBundled: List<String> = emptyList(),
+    val missingNativeDeps: List<String> = emptyList(),
+    val failedDeps: List<String> = emptyList(),
+)
+
 /**
  * Coordinates one-time user download consent, first-launch automatic setup,
- * on-demand optional engine installs, independent engine updates, and rollback.
+ * on-demand optional engine installs (with pure-Python dependency resolution),
+ * official PyPI updates (with yt-dlp-ejs exact version pinning), honest
+ * PENDING_RESTART handling, and backup/bundled fallback on failure.
  */
 class EngineBootstrapManager(
     private val context: Context,
@@ -57,6 +67,53 @@ class EngineBootstrapManager(
             .apply()
     }
 
+    fun readLastUpdateCheckMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+
+    fun shouldRunStartupUpdateCheck(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (readConsentState() != SetupConsentState.ACCEPTED) return false
+        val last = readLastUpdateCheckMs()
+        return last <= 0L || (nowMs - last) >= STARTUP_UPDATE_CHECK_INTERVAL_MS
+    }
+
+    fun readPendingRestartVersion(engineId: String): String? =
+        prefs.getString(pendingRestartKey(engineId), null)?.takeIf { it.isNotBlank() }
+
+    internal fun setPendingRestartVersion(engineId: String, version: String) {
+        prefs.edit().putString(pendingRestartKey(engineId), version).apply()
+    }
+
+    internal fun clearPendingRestartVersion(engineId: String) {
+        prefs.edit().remove(pendingRestartKey(engineId)).apply()
+    }
+
+    /**
+     * Verifies engines marked PENDING_RESTART on a fresh process launch where external
+     * `files/mediax/engines/<id>/active` paths were already prepended to `sys.path`
+     * before any module import. Falls back to backup wheel or APK-bundled copy on failure.
+     */
+    fun verifyPendingRestarts(probe: EmbeddedRuntimeProbeResult) {
+        if (!probe.pythonAvailable) return
+        val candidates = UpstreamEngineSources.downloadablePythonSources()
+        for (src in candidates) {
+            val expectedVer = readPendingRestartVersion(src.id) ?: continue
+            val modName = src.pythonModuleName ?: continue
+            val pkg = probe.packages.firstOrNull { it.moduleName == modName }
+            if (pkg?.available == true) {
+                clearPendingRestartVersion(src.id)
+                fileStore.appendEngineLog("ACTIVATED ${src.id}@${pkg.version ?: expectedVer} after restart")
+            } else {
+                val fallback = fileStore.restoreExternalEngineWithFallback(
+                    engineId = src.id,
+                    hasBundledFallback = src.isCore,
+                )
+                clearPendingRestartVersion(src.id)
+                fileStore.appendEngineLog(
+                    "RESTART_VERIFY_FAIL ${src.id}@$expectedVer (${pkg?.error ?: "import failed"}); fallback=$fallback",
+                )
+            }
+        }
+    }
+
     fun buildSetupPlan(probe: EmbeddedRuntimeProbeResult?): SetupSummaryPlan {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val net = cm?.activeNetwork
@@ -80,7 +137,7 @@ class EngineBootstrapManager(
         val names = buildList {
             if (probe == null || !probe.pythonAvailable) add("CPython 3.11 Runtime (verify)")
             add("yt-dlp (latest official wheel)")
-            add("yt-dlp-ejs (JS challenge solver)")
+            add("yt-dlp-ejs (pinned by yt-dlp)")
             if (probe == null || !probe.isQuickJsReady) add("QuickJS Runtime (verify)")
             if (probe == null || !probe.isFfmpegReady || !probe.isFfprobeReady) add("FFmpeg & FFprobe (verify)")
         }
@@ -105,6 +162,7 @@ class EngineBootstrapManager(
             .filter { it.deliveryMode != UpstreamDeliveryMode.TOOLCHAIN_REFERENCE }
             .map { src ->
                 val diskVer = fileStore.readExternalEngineVersion(src.id)
+                val pendingRestartVer = readPendingRestartVersion(src.id)
                 when (src.id) {
                     "python" -> ExternalEngineRecord(
                         id = src.id,
@@ -123,7 +181,7 @@ class EngineBootstrapManager(
                         lastHealthCheckMs = checkedAt,
                         officialSourceUrl = src.officialRepoUrl,
                         detail = if (probe?.pythonAvailable == true) {
-                            "In-process CPython ${probe.pythonVersion} active"
+                            "In-process CPython ${probe.pythonVersion} active (APK-updated)"
                         } else {
                             probe?.initError ?: "Pending runtime verification"
                         },
@@ -146,7 +204,7 @@ class EngineBootstrapManager(
                             verifiedExecutable = probe?.isQuickJsReady == true,
                             lastHealthCheckMs = checkedAt,
                             officialSourceUrl = src.officialRepoUrl,
-                            detail = if (probe?.isQuickJsReady == true) "eval(1+1)==2 verified" else (bin?.error ?: "Pending verification"),
+                            detail = if (probe?.isQuickJsReady == true) "eval(1+1)==2 verified (APK-updated)" else (bin?.error ?: "Pending verification"),
                         )
                     }
                     "ffmpeg" -> {
@@ -197,6 +255,7 @@ class EngineBootstrapManager(
                             installedVersion = effectiveVer,
                             availableVersion = prefs.getString("latest_ver_${src.id}", null),
                             state = when {
+                                pendingRestartVer != null -> EngineInstallState.PENDING_RESTART
                                 verified -> {
                                     val latest = prefs.getString("latest_ver_${src.id}", null)
                                     if (latest != null && effectiveVer != null && verifier.compareVersions(effectiveVer, latest) < 0) {
@@ -210,10 +269,11 @@ class EngineBootstrapManager(
                             },
                             estimatedBytes = src.estimatedSizeBytes,
                             sha256Verified = diskVer != null,
-                            verifiedExecutable = verified,
+                            verifiedExecutable = verified && pendingRestartVer == null,
                             lastHealthCheckMs = checkedAt,
                             officialSourceUrl = src.officialRepoUrl,
                             detail = when {
+                                pendingRestartVer != null -> "Updated to v$pendingRestartVer — restart app to activate & verify"
                                 verified && diskVer != null -> "External v$diskVer verified & active"
                                 verified -> "Core bundled v${pkg?.version ?: "ok"} verified"
                                 !src.isCore -> "On-demand optional download (~${src.estimatedSizeBytes / 1024} KB)"
@@ -226,19 +286,43 @@ class EngineBootstrapManager(
     }
 
     /**
-     * Runs automatic core setup after one-time consent is granted:
-     * 1) Checks bundled native host runtimes (CPython, QuickJS, FFmpeg, FFprobe)
-     * 2) Queries official PyPI release metadata for core wheels (yt-dlp, yt-dlp-ejs)
-     * 3) Downloads, verifies SHA-256, extracts safely, installs atomically when newer or missing
-     * 4) Dynamically registers installed paths and runs real Python verification
+     * Returns core engines plus any optional pure-Python engines already installed on disk.
+     * Native binaries (FFmpeg, FFprobe, QuickJS, Python) are never updated externally.
+     */
+    internal fun enginesToCheckForUpdates(): List<String> {
+        val ids = mutableListOf("yt_dlp", "yt_dlp_ejs")
+        for (src in UpstreamEngineSources.downloadablePythonSources()) {
+            if (!src.isCore && fileStore.readExternalEngineVersion(src.id) != null) {
+                ids.add(src.id)
+            }
+        }
+        return ids
+    }
+
+    /**
+     * Runs automatic core setup AND checks/updates all installed optional engines from
+     * official PyPI JSON endpoints (`pypi.org` / `files.pythonhosted.org`).
+     * Never downloads without accepted user consent.
+     * Never downloads native binaries (FFmpeg, FFprobe, QuickJS, Python).
      */
     suspend fun runCoreSetup(
         onProgress: (SetupProgressState) -> Unit,
+    ): Result<EmbeddedRuntimeProbeResult> = checkAndUpdateEngines(onProgress = onProgress)
+
+    suspend fun checkAndUpdateEngines(
+        onProgress: (SetupProgressState) -> Unit,
     ): Result<EmbeddedRuntimeProbeResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val coreIds = listOf("yt_dlp", "yt_dlp_ejs")
-            val totalSteps = coreIds.size + 1
+            if (readConsentState() != SetupConsentState.ACCEPTED) {
+                error("External engine download requires user consent.")
+            }
+
+            val engineIds = enginesToCheckForUpdates()
+            val totalSteps = engineIds.size + 1
             var completed = 0
+            var pinnedEjsVersion: String? = null
+            var anyPendingRestart = false
+            val warnings = mutableListOf<String>()
 
             onProgress(
                 SetupProgressState(
@@ -252,7 +336,9 @@ class EngineBootstrapManager(
             )
 
             val initialProbe = pythonBridge.probeRuntime()
-            for (engineId in coreIds) {
+            verifyPendingRestarts(initialProbe)
+
+            for (engineId in engineIds) {
                 val src = UpstreamEngineSources.byId(engineId) ?: continue
                 val currentVer = fileStore.readExternalEngineVersion(engineId)
                     ?: initialProbe.packages.firstOrNull { it.moduleName == src.pythonModuleName && it.available }?.version
@@ -260,19 +346,58 @@ class EngineBootstrapManager(
                 onProgress(
                     SetupProgressState(
                         isRunning = true,
-                        phaseLabel = "Querying official upstream…",
+                        phaseLabel = "Querying official PyPI…",
                         currentComponentName = src.displayName,
                         progressFraction = (completed.toFloat() / totalSteps.toFloat()).coerceIn(0.1f, 0.9f),
-                        verificationStatus = "Checking ${src.officialRepoUrl}",
+                        verificationStatus = "Checking ${src.pypiJsonUrl ?: src.officialRepoUrl}",
                         installStatus = "Pending",
                     ),
                 )
 
-                val assetResult = discovery.discoverLatest(src)
+                val exactPin = if (engineId == "yt_dlp_ejs") pinnedEjsVersion else null
+                val assetResult = discovery.discoverLatest(src, pinnedVersion = exactPin)
                 assetResult.onSuccess { asset ->
+                    if (engineId == "yt_dlp") {
+                        pinnedEjsVersion = UpstreamReleaseDiscovery.extractPinnedDependencyVersion(
+                            requiresDist = asset.requiresDist,
+                            targetPackage = "yt-dlp-ejs",
+                            extra = "default",
+                        )
+                        if (pinnedEjsVersion != null) {
+                            fileStore.appendEngineLog("PIN yt_dlp_ejs==$pinnedEjsVersion (from yt-dlp ${asset.version} requires_dist)")
+                        }
+                    }
+
                     prefs.edit().putString("latest_ver_${src.id}", asset.version).apply()
-                    val needsInstall = currentVer == null || verifier.compareVersions(currentVer, asset.version) < 0
+                    val needsInstall = if (engineId == "yt_dlp_ejs" && exactPin != null) {
+                        currentVer == null || currentVer != exactPin
+                    } else {
+                        currentVer == null || verifier.compareVersions(currentVer, asset.version) < 0
+                    }
+
                     if (needsInstall && asset.isCompatibleWithAndroid) {
+                        val depReport = if (asset.requiresDist.isNotEmpty() && !src.isCore) {
+                            resolveAndInstallPurePythonDeps(asset) { dl ->
+                                onProgress(
+                                    SetupProgressState(
+                                        isRunning = true,
+                                        phaseLabel = "Dependency: ${dl.engineId.removePrefix("dep_")}",
+                                        currentComponentName = dl.engineId.removePrefix("dep_"),
+                                        progressFraction = ((completed + 0.3f) / totalSteps.toFloat()).coerceIn(0.1f, 0.92f),
+                                        downloadedBytes = dl.downloadedBytes,
+                                        totalBytes = dl.totalBytes,
+                                        verificationStatus = "Verifying SHA-256",
+                                        installStatus = "Installing dep",
+                                    ),
+                                )
+                            }
+                        } else {
+                            DependencyResolutionReport()
+                        }
+                        if (depReport.missingNativeDeps.isNotEmpty()) {
+                            warnings.add("${src.displayName}: missing native deps (${depReport.missingNativeDeps.joinToString()})")
+                        }
+
                         val outcome = downloadManager.downloadAndInstall(
                             asset = asset,
                             healthCheck = { stagedDir ->
@@ -298,15 +423,35 @@ class EngineBootstrapManager(
                             },
                         )
                         if (outcome is EngineInstallOutcome.Installed) {
-                            pythonBridge.registerExternalEnginePaths(listOf(outcome.installPath))
-                            // Verify real Python import; roll back if new version fails to import!
-                            val verifyOk = src.pythonModuleName?.let { pythonBridge.verifyPythonPackage(it).available } ?: true
-                            if (!verifyOk) {
-                                fileStore.rollbackExternalEngine(engineId)
-                                fileStore.appendEngineLog("ROLLBACK $engineId@${asset.version}: import verification failed")
+                            val modName = src.pythonModuleName
+                            if (modName != null && pythonBridge.isModuleLoaded(modName)) {
+                                // Do NOT pretend an in-process import verified the updated wheel when the old module is cached in sys.modules.
+                                setPendingRestartVersion(engineId, asset.version)
+                                anyPendingRestart = true
+                                fileStore.appendEngineLog(
+                                    "PENDING_RESTART $engineId@${asset.version}: $modName already loaded in memory; will verify on next cold start",
+                                )
+                            } else {
+                                pythonBridge.registerExternalEnginePaths(listOf(outcome.installPath))
+                                val verifyOk = modName?.let { pythonBridge.verifyPythonPackage(it).available } ?: true
+                                if (!verifyOk) {
+                                    val fallback = fileStore.restoreExternalEngineWithFallback(
+                                        engineId = engineId,
+                                        hasBundledFallback = src.isCore,
+                                    )
+                                    fileStore.appendEngineLog("ROLLBACK $engineId@${asset.version}: import failed; fallback=$fallback")
+                                    warnings.add("${src.displayName} ${asset.version} failed import (fallback: $fallback)")
+                                } else {
+                                    clearPendingRestartVersion(engineId)
+                                }
                             }
+                        } else if (outcome is EngineInstallOutcome.Failed) {
+                            warnings.add("${src.displayName}: ${outcome.reason}")
                         }
                     }
+                }.onFailure { err ->
+                    fileStore.appendEngineLog("UPDATE_CHECK_FAIL $engineId: ${err.message}")
+                    warnings.add("${src.displayName}: ${err.message}")
                 }
                 completed++
             }
@@ -314,32 +459,51 @@ class EngineBootstrapManager(
             onProgress(
                 SetupProgressState(
                     isRunning = true,
-                    phaseLabel = "Running final runtime health checks…",
-                    currentComponentName = "All Core Engines",
+                    phaseLabel = if (anyPendingRestart) "Restart app to activate updated engines" else "Running final runtime health checks…",
+                    currentComponentName = "All Engines",
                     progressFraction = 0.95f,
-                    verificationStatus = "Verifying imports & smoke tests",
-                    installStatus = "Finalizing",
+                    verificationStatus = if (anyPendingRestart) "Pending restart" else "Verifying imports & smoke tests",
+                    installStatus = if (anyPendingRestart) "Restart required" else "Finalizing",
                 ),
             )
 
             pythonBridge.registerExternalEnginePaths(fileStore.installedExternalEnginePaths())
             val finalProbe = pythonBridge.probeRuntime()
-            prefs.edit().putLong("last_update_check_ms", System.currentTimeMillis()).apply()
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, System.currentTimeMillis()).apply()
             if (finalProbe.isFullEngineReady) {
                 prefs.edit().putLong("last_successful_health_check_ms", finalProbe.probedAtMs).apply()
                 markSetupCompleted()
             }
 
+            val phaseLabel = when {
+                anyPendingRestart -> "Update ready — restart app to activate"
+                warnings.isNotEmpty() -> "Finished with warnings"
+                finalProbe.isFullEngineReady -> "Setup & update check complete"
+                else -> "Setup finished with warnings"
+            }
+
             onProgress(
                 SetupProgressState(
                     isRunning = false,
-                    isComplete = finalProbe.isFullEngineReady,
-                    phaseLabel = if (finalProbe.isFullEngineReady) "Setup complete" else "Setup finished with warnings",
+                    isComplete = finalProbe.isFullEngineReady && warnings.isEmpty(),
+                    phaseLabel = phaseLabel,
                     currentComponentName = "",
                     progressFraction = 1f,
-                    verificationStatus = if (finalProbe.isFullEngineReady) "Verified" else "Partial",
-                    installStatus = if (finalProbe.isFullEngineReady) "Ready" else "Needs attention",
-                    errorDetail = if (!finalProbe.pythonAvailable) finalProbe.initError else null,
+                    verificationStatus = when {
+                        anyPendingRestart -> "Pending restart"
+                        finalProbe.isFullEngineReady -> "Verified"
+                        else -> "Partial"
+                    },
+                    installStatus = when {
+                        anyPendingRestart -> "Restart required"
+                        finalProbe.isFullEngineReady -> "Ready"
+                        else -> "Needs attention"
+                    },
+                    errorDetail = when {
+                        !finalProbe.pythonAvailable -> finalProbe.initError
+                        warnings.isNotEmpty() -> warnings.joinToString("; ")
+                        else -> null
+                    },
                 ),
             )
             finalProbe
@@ -347,7 +511,85 @@ class EngineBootstrapManager(
     }
 
     /**
-     * Installs an optional pure-Python engine (gallery-dl, streamlink, you-get) on demand.
+     * Installs pure-Python (`py3-none-any.whl` / `py2.py3-none-any.whl`) transitive
+     * dependencies declared in [rootAsset.requiresDist] for Python 3.11 (extras excluded).
+     * Uses a visited set (cycle guard), max depth 4, max 20 packages, HTTPS allowlist,
+     * and mandatory SHA-256 verification. Reports missing native-only deps honestly.
+     */
+    suspend fun resolveAndInstallPurePythonDeps(
+        rootAsset: DiscoveredReleaseAsset,
+        onProgress: (EngineDownloadProgress) -> Unit = {},
+    ): DependencyResolutionReport = withContext(Dispatchers.IO) {
+        val visited = mutableSetOf<String>()
+        val installed = mutableListOf<String>()
+        val skippedBundled = mutableListOf<String>()
+        val missingNative = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+
+        suspend fun visit(reqs: List<String>, depth: Int) {
+            if (depth > MAX_DEP_DEPTH) return
+            for (raw in reqs) {
+                if (visited.size >= MAX_DEP_COUNT) return
+                val parsed = UpstreamReleaseDiscovery.parseRequirement(raw) ?: continue
+                if (!UpstreamReleaseDiscovery.evaluatePython311Marker(parsed.marker, requestedExtra = null)) {
+                    continue
+                }
+                val norm = UpstreamReleaseDiscovery.normalizePackageName(parsed.packageName)
+                if (!visited.add(norm)) continue
+                if (norm in UpstreamReleaseDiscovery.BUNDLED_PYTHON_PACKAGES) {
+                    skippedBundled.add(norm)
+                    continue
+                }
+
+                val depId = "dep_$norm"
+                val existingVer = fileStore.readExternalEngineVersion(depId)
+                val depAsset = discovery.discoverPackageByName(parsed.packageName).getOrElse { err ->
+                    failed.add("$norm (${err.message ?: "lookup failed"})")
+                    continue
+                }
+
+                if (!depAsset.isCompatibleWithAndroid) {
+                    missingNative.add("$norm (${depAsset.version} has no pure-Python wheel)")
+                    fileStore.appendEngineLog("DEP_NATIVE_MISSING $norm@${depAsset.version}: no py3-none-any.whl")
+                    continue
+                }
+
+                val needsDl = existingVer == null || verifier.compareVersions(existingVer, depAsset.version) < 0
+                if (needsDl) {
+                    val outcome = downloadManager.downloadAndInstall(
+                        asset = depAsset,
+                        healthCheck = { staged ->
+                            val ok = staged.listFiles()?.isNotEmpty() == true
+                            ok to if (ok) "Dependency wheel valid" else "Empty dependency wheel"
+                        },
+                        onProgress = onProgress,
+                    )
+                    if (outcome is EngineInstallOutcome.Installed) {
+                        installed.add("$norm==${depAsset.version}")
+                        pythonBridge.registerExternalEnginePaths(listOf(outcome.installPath))
+                    } else if (outcome is EngineInstallOutcome.Failed) {
+                        failed.add("$norm (${outcome.reason})")
+                        continue
+                    }
+                }
+                if (depAsset.requiresDist.isNotEmpty()) {
+                    visit(depAsset.requiresDist, depth + 1)
+                }
+            }
+        }
+
+        visit(rootAsset.requiresDist, 0)
+        DependencyResolutionReport(
+            installedDeps = installed,
+            skippedBundled = skippedBundled,
+            missingNativeDeps = missingNative,
+            failedDeps = failed,
+        )
+    }
+
+    /**
+     * Installs an optional pure-Python engine (gallery-dl, streamlink, you-get) on demand,
+     * including its pure-Python transitive dependencies from official PyPI.
      */
     suspend fun installOptionalEngine(
         engineId: String,
@@ -364,6 +606,13 @@ class EngineBootstrapManager(
         }
         prefs.edit().putString("latest_ver_${src.id}", asset.version).apply()
 
+        val depReport = resolveAndInstallPurePythonDeps(asset, onProgress)
+        if (depReport.missingNativeDeps.isNotEmpty()) {
+            fileStore.appendEngineLog(
+                "OPT_NATIVE_DEP_WARN $engineId: missing native deps=${depReport.missingNativeDeps.joinToString()}",
+            )
+        }
+
         val outcome = downloadManager.downloadAndInstall(
             asset = asset,
             healthCheck = { staged ->
@@ -373,27 +622,48 @@ class EngineBootstrapManager(
             onProgress = onProgress,
         )
         if (outcome is EngineInstallOutcome.Installed) {
-            pythonBridge.registerExternalEnginePaths(listOf(outcome.installPath))
             val modName = src.pythonModuleName
-            if (modName != null && pythonBridge.currentInitState() == com.example.core.runtime.PythonInitState.READY) {
+            if (modName != null && pythonBridge.isModuleLoaded(modName)) {
+                setPendingRestartVersion(engineId, asset.version)
+                fileStore.appendEngineLog("PENDING_RESTART $engineId@${asset.version}: already loaded in memory")
+                return@withContext outcome
+            }
+
+            pythonBridge.registerExternalEnginePaths(fileStore.installedExternalEnginePaths())
+            if (modName != null && pythonBridge.currentInitState() == PythonInitState.READY) {
                 val pkg = pythonBridge.verifyPythonPackage(modName)
                 if (!pkg.available) {
-                    val rolledBack = fileStore.rollbackExternalEngine(engineId)
+                    val fallback = fileStore.restoreExternalEngineWithFallback(
+                        engineId = engineId,
+                        hasBundledFallback = src.isCore,
+                    )
+                    val nativeNote = if (depReport.missingNativeDeps.isNotEmpty()) {
+                        " Missing native deps: ${depReport.missingNativeDeps.joinToString()}."
+                    } else {
+                        ""
+                    }
                     return@withContext EngineInstallOutcome.Failed(
                         engineId = engineId,
-                        reason = "Installed ${asset.version} failed import test (${pkg.error ?: "unknown"}). Rolled back=${rolledBack}.",
-                        rolledBack = rolledBack,
+                        reason = "Installed ${asset.version} failed import test (${pkg.error ?: "unknown"}).$nativeNote Fallback=$fallback.",
+                        rolledBack = fallback != "none",
                     )
                 }
             }
+            clearPendingRestartVersion(engineId)
         }
         outcome
     }
 
     companion object {
+        const val STARTUP_UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+        const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
         private const val KEY_CONSENT_STATE = "external_setup_consent_state"
         private const val KEY_CONSENT_ACCEPTED_MS = "external_setup_consent_ms"
         private const val KEY_SETUP_COMPLETED = "external_setup_completed"
         private const val KEY_LAST_SETUP_COMPLETED_MS = "external_setup_completed_ms"
+        private const val MAX_DEP_DEPTH = 4
+        private const val MAX_DEP_COUNT = 20
+
+        private fun pendingRestartKey(engineId: String): String = "pending_restart_$engineId"
     }
 }

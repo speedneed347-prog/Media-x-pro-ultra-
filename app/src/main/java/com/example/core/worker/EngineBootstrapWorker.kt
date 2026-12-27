@@ -44,7 +44,7 @@ class EngineBootstrapWorker(
             )
         }
 
-        val outcome = bootstrap.runCoreSetup { /* progress persisted via logs and prefs */ }
+        val outcome = bootstrap.checkAndUpdateEngines { /* progress persisted via logs and prefs */ }
         return outcome.fold(
             onSuccess = { probe ->
                 Result.success(

@@ -101,6 +101,10 @@ chaquopy {
       install("pycryptodomex==3.21.0")
       install("urllib3==2.8.1")
       install("websockets==17.4")
+      // Native dependencies required by optional Streamlink engine (verified on Chaquopy wheel index).
+      // Note: dukpy (needed by you-get) is not available on Chaquopy's wheel index.
+      install("lxml==5.3.0")
+      install("pycryptodome==3.21.0")
     }
   }
 }

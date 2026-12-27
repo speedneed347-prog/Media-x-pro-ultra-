@@ -143,7 +143,7 @@ class ManifestRepository(
                 try {
                     InetAddress.getByName(host)
                     dnsOk = true
-                    val req = Request.Builder().url(endpoint).head().build()
+                    val req = Request.Builder().url(effectiveEndpoint).head().build()
                     httpsClient.newCall(req).execute().use { resp ->
                         latencyMs = System.currentTimeMillis() - start
                         tlsOk = resp.isSuccessful

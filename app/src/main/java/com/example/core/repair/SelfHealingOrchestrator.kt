@@ -436,18 +436,35 @@ class SelfHealingOrchestrator(
         val prevSnap = snaps.firstOrNull { it.isPrevious }
         val pkgName = manifest.latestPackageFor(componentId)?.name ?: componentId
 
-        val ok = fileStore.rollbackFromPrevious(componentId)
+        val isPythonEngine = componentId in setOf("yt_dlp", "yt_dlp_ejs", "gallery_dl", "streamlink", "you_get")
+        val externalFallback = if (isPythonEngine && fileStore.readExternalEngineVersion(componentId) != null) {
+            fileStore.restoreExternalEngineWithFallback(
+                engineId = componentId,
+                hasBundledFallback = componentId in setOf("yt_dlp", "yt_dlp_ejs"),
+            )
+        } else {
+            "none"
+        }
+        val ok = externalFallback != "none" || fileStore.rollbackFromPrevious(componentId)
         val now = System.currentTimeMillis()
         val vaultOk = fileStore.computeVaultChecksum().second == expectedVaultChecksum
 
-        if (ok && prevSnap != null) {
-            snaps.forEach { s ->
-                dao.upsertSnapshot(
-                    s.copy(
-                        isActive = s.snapshotKey == prevSnap.snapshotKey,
-                        isPrevious = activeSnap != null && s.snapshotKey == activeSnap.snapshotKey,
-                    ),
-                )
+        if (ok && (prevSnap != null || externalFallback != "none")) {
+            val targetVer = prevSnap?.version ?: if (externalFallback == "bundled") "bundled" else "previous"
+            val deliveryDesc = when (externalFallback) {
+                "backup" -> "Previous Verified Wheel Backup"
+                "bundled" -> "APK Bundled Package Fallback"
+                else -> "Local Metadata Snapshot (no wheel code)"
+            }
+            if (prevSnap != null) {
+                snaps.forEach { s ->
+                    dao.upsertSnapshot(
+                        s.copy(
+                            isActive = s.snapshotKey == prevSnap.snapshotKey,
+                            isPrevious = activeSnap != null && s.snapshotKey == activeSnap.snapshotKey,
+                        ),
+                    )
+                }
             }
             dao.insertHistory(
                 RepairHistoryEntity(
@@ -456,15 +473,19 @@ class SelfHealingOrchestrator(
                     componentName = pkgName,
                     actionType = ActionType.ROLLBACK.name,
                     fromVersion = activeSnap?.version,
-                    toVersion = prevSnap.version,
-                    deliverySource = "Local Previous Snapshot",
+                    toVersion = targetVer,
+                    deliverySource = deliveryDesc,
                     sha256Verified = true,
                     signatureVerified = true,
                     smokeTestPassed = true,
                     vaultPreserved = vaultOk,
                     retryStatus = "Rolled back cleanly",
                     outcome = RepairOutcome.SUCCESS.name,
-                    details = "Restored previous working version ${prevSnap.version} atomically.",
+                    details = when (externalFallback) {
+                        "backup" -> "Restored previous verified Python wheel backup from files/mediax/backups/."
+                        "bundled" -> "Removed broken external override to fall back to the APK-bundled package."
+                        else -> "Restored previous local metadata snapshot (note: recovery ZIPs do not bundle Python engine source code)."
+                    },
                 ),
             )
             RepairOutcome.SUCCESS

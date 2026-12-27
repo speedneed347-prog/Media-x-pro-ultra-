@@ -224,6 +224,8 @@ object PythonRuntimeManager {
                 if (!alreadyStarted) {
                     Python.start(AndroidPlatform(appCtx))
                 }
+                // Register verified external engine paths BEFORE any module import so updated wheels win cleanly.
+                registerExternalEnginePathsFromContext(appCtx)
                 initState = PythonInitState.READY
                 lastInitError = null
                 true
@@ -244,6 +246,22 @@ object PythonRuntimeManager {
                 lastInitError = "${t.javaClass.simpleName}: ${t.message ?: "Native Python runtime unavailable"}"
                 false
             }
+        }
+    }
+
+    private fun registerExternalEnginePathsFromContext(appCtx: Context) {
+        runCatching {
+            val enginesDir = File(appCtx.filesDir, "mediax/engines")
+            if (!enginesDir.isDirectory) return
+            val activePaths = enginesDir.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
+                val active = File(dir, "active")
+                if (active.isDirectory && active.listFiles()?.isNotEmpty() == true) active.absolutePath else null
+            }.orEmpty()
+            if (activePaths.isEmpty()) return
+            val arr = org.json.JSONArray()
+            activePaths.forEach { arr.put(it) }
+            Python.getInstance().getModule("mediax_engine")
+                .callAttr("register_external_engine_paths", arr.toString())
         }
     }
 
@@ -281,6 +299,20 @@ class EmbeddedPythonBridge(private val context: Context?) {
                 Python.getInstance().getModule("mediax_engine").callAttr("request_cancel")
             }
         }
+    }
+
+    fun isDownloadActive(): Boolean {
+        if (PythonRuntimeManager.initState != PythonInitState.READY) return false
+        return runCatching {
+            Python.getInstance().getModule("mediax_engine").callAttr("is_download_active").toBoolean()
+        }.getOrDefault(false)
+    }
+
+    fun isModuleLoaded(moduleName: String): Boolean {
+        if (PythonRuntimeManager.initState != PythonInitState.READY) return false
+        return runCatching {
+            Python.getInstance().getModule("mediax_engine").callAttr("is_module_loaded", moduleName).toBoolean()
+        }.getOrDefault(false)
     }
 
     internal data class NativeBinaryPaths(
