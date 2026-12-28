@@ -24,6 +24,55 @@ import sys
 import threading
 import traceback
 
+# On Android ART, CPython's _posixsubprocess.fork_exec calls sigaction(SIGSEGV, SIG_DFL)
+# when restore_signals=True (Python's default), colliding with ART's libsigchain handler.
+_IS_ANDROID_RUNTIME = sys.platform == "android" or "ANDROID_ROOT" in os.environ
+_BASE_POPEN = subprocess.Popen
+
+
+def _force_no_restore_signals(args, kwargs):
+    if len(args) >= 15:
+        patched = list(args)
+        patched[14] = False
+        return tuple(patched), kwargs
+    kwargs = dict(kwargs)
+    kwargs["restore_signals"] = False
+    return args, kwargs
+
+
+if _IS_ANDROID_RUNTIME:
+    class _AndroidSafePopen(_BASE_POPEN):
+        def __init__(self, *args, **kwargs):
+            safe_args, safe_kwargs = _force_no_restore_signals(args, kwargs)
+            super().__init__(*safe_args, **safe_kwargs)
+
+    subprocess.Popen = _AndroidSafePopen
+
+
+class _NoForkImportScope:
+    """Blocks unnecessary subprocess fork_exec calls during module import probes on Android ART."""
+
+    def __init__(self, enabled=True):
+        self._enabled = bool(enabled and _IS_ANDROID_RUNTIME)
+        self._orig_popen = None
+
+    def __enter__(self):
+        if not self._enabled:
+            return self
+        self._orig_popen = subprocess.Popen
+
+        def _blocked_popen(*args, **kwargs):
+            raise FileNotFoundError("Subprocess disabled during Android module import probe")
+
+        subprocess.Popen = _blocked_popen
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._enabled and self._orig_popen is not None:
+            subprocess.Popen = self._orig_popen
+        return False
+
+
 try:
     import certifi
     os.environ.setdefault("SSL_CERT_FILE", certifi.where())
@@ -252,7 +301,14 @@ def _resolve_module_version(module_name, mod):
 
 def _probe_import(module_name):
     try:
-        mod = importlib.import_module(module_name)
+        try:
+            with _NoForkImportScope(enabled=True):
+                mod = importlib.import_module(module_name)
+        except FileNotFoundError as guard_err:
+            if "Android module import probe" in str(guard_err):
+                mod = importlib.import_module(module_name)
+            else:
+                raise
         ver = _resolve_module_version(module_name, mod)
         extra = {}
 
