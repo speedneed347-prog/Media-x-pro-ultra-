@@ -513,7 +513,7 @@ class EngineBootstrapManager(
     /**
      * Installs pure-Python (`py3-none-any.whl` / `py2.py3-none-any.whl`) transitive
      * dependencies declared in [rootAsset.requiresDist] for Python 3.11 (extras excluded).
-     * Uses a visited set (cycle guard), max depth 4, max 20 packages, HTTPS allowlist,
+     * Uses a visited set (cycle guard), max depth 4, max 40 packages, HTTPS allowlist,
      * and mandatory SHA-256 verification. Reports missing native-only deps honestly.
      */
     suspend fun resolveAndInstallPurePythonDeps(
@@ -571,6 +571,8 @@ class EngineBootstrapManager(
                         failed.add("$norm (${outcome.reason})")
                         continue
                     }
+                } else {
+                    pythonBridge.registerExternalEnginePaths(listOf(fileStore.externalEngineActiveDir(depId).absolutePath))
                 }
                 if (depAsset.requiresDist.isNotEmpty()) {
                     visit(depAsset.requiresDist, depth + 1)
@@ -613,6 +615,12 @@ class EngineBootstrapManager(
             )
         }
 
+        if (depReport.failedDeps.isNotEmpty()) {
+            fileStore.appendEngineLog(
+                "OPT_DEP_FAIL_WARN $engineId: failed deps=${depReport.failedDeps.joinToString()}",
+            )
+        }
+
         val outcome = downloadManager.downloadAndInstall(
             asset = asset,
             healthCheck = { staged ->
@@ -642,9 +650,14 @@ class EngineBootstrapManager(
                     } else {
                         ""
                     }
+                    val failedDepNote = if (depReport.failedDeps.isNotEmpty()) {
+                        " Failed deps: ${depReport.failedDeps.joinToString()}."
+                    } else {
+                        ""
+                    }
                     return@withContext EngineInstallOutcome.Failed(
                         engineId = engineId,
-                        reason = "Installed ${asset.version} failed import test (${pkg.error ?: "unknown"}).$nativeNote Fallback=$fallback.",
+                        reason = "Installed ${asset.version} failed import test (${pkg.error ?: "unknown"}).$nativeNote$failedDepNote Fallback=$fallback.",
                         rolledBack = fallback != "none",
                     )
                 }
@@ -662,7 +675,7 @@ class EngineBootstrapManager(
         private const val KEY_SETUP_COMPLETED = "external_setup_completed"
         private const val KEY_LAST_SETUP_COMPLETED_MS = "external_setup_completed_ms"
         private const val MAX_DEP_DEPTH = 4
-        private const val MAX_DEP_COUNT = 20
+        private const val MAX_DEP_COUNT = 40
 
         private fun pendingRestartKey(engineId: String): String = "pending_restart_$engineId"
     }

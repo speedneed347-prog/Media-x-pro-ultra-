@@ -239,6 +239,8 @@ class UpstreamReleaseDiscovery(
         private val REQ_NAME_RE = Regex("^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\\[[^]]*])?(.*)$")
         private val PY_VER_CLAUSE_RE = Regex("python_version\\s*(==|!=|<=|>=|<|>)\\s*['\"]([0-9.]+)['\"]")
         private val EXTRA_CLAUSE_RE = Regex("extra\\s*==\\s*['\"]([^'\"]+)['\"]")
+        private val OS_NAME_CLAUSE_RE = Regex("os_name\\s*(==|!=)\\s*['\"]([^'\"]+)['\"]")
+        private val SYS_PLATFORM_CLAUSE_RE = Regex("sys_platform\\s*(==|!=)\\s*['\"]([^'\"]+)['\"]")
 
         /**
          * Packages already bundled natively / via Chaquopy pip inside the signed APK.
@@ -287,10 +289,31 @@ class UpstreamReleaseDiscovery(
                     return false
                 }
             }
-            if (lower.contains("sys_platform") && lower.contains("win32") && !lower.contains("!=")) return false
-            if (lower.contains("sys_platform") && lower.contains("darwin") && !lower.contains("!=")) return false
             if (lower.contains("implementation_name") && lower.contains("!= \"cpython\"")) return false
             if (lower.contains("implementation_name") && lower.contains("!= 'cpython'")) return false
+
+            for (m in OS_NAME_CLAUSE_RE.findAll(lower)) {
+                val op = m.groupValues[1]
+                val rhs = m.groupValues[2].trim()
+                val isNonAndroidOs = rhs == "nt" || rhs == "windows" || rhs == "java" || rhs == "ce"
+                val ok = when (op) {
+                    "==" -> !isNonAndroidOs
+                    "!=" -> isNonAndroidOs
+                    else -> true
+                }
+                if (!ok) return false
+            }
+            for (m in SYS_PLATFORM_CLAUSE_RE.findAll(lower)) {
+                val op = m.groupValues[1]
+                val rhs = m.groupValues[2].trim()
+                val isNonAndroidPlatform = rhs == "win32" || rhs == "cygwin" || rhs == "darwin"
+                val ok = when (op) {
+                    "==" -> !isNonAndroidPlatform
+                    "!=" -> isNonAndroidPlatform
+                    else -> true
+                }
+                if (!ok) return false
+            }
 
             for (m in PY_VER_CLAUSE_RE.findAll(lower)) {
                 val op = m.groupValues[1]

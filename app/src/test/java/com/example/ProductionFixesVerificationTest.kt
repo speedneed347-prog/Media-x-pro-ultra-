@@ -189,6 +189,11 @@ class ProductionFixesVerificationTest {
         assertTrue(UpstreamReleaseDiscovery.evaluatePython311Marker("python_version < \"3.13\""))
         assertFalse(UpstreamReleaseDiscovery.evaluatePython311Marker("extra == \"extra\"", requestedExtra = null))
         assertTrue(UpstreamReleaseDiscovery.evaluatePython311Marker("extra == \"default\"", requestedExtra = "default"))
+        // Streamlink/trio Windows-only cffi marker must evaluate false on Android CPython 3.11
+        assertFalse(UpstreamReleaseDiscovery.evaluatePython311Marker("os_name == \"nt\" and implementation_name != \"pypy\""))
+        assertTrue(UpstreamReleaseDiscovery.evaluatePython311Marker("os_name != \"nt\""))
+        assertFalse(UpstreamReleaseDiscovery.evaluatePython311Marker("sys_platform == \"cygwin\""))
+        assertFalse(UpstreamReleaseDiscovery.evaluatePython311Marker("os_name == 'windows'"))
     }
 
     @Test

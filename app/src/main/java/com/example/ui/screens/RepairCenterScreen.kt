@@ -410,6 +410,8 @@ fun RepairCenterScreen(
                             val badge: String,
                             val ok: Boolean,
                             val isError: Boolean = false,
+                            val actionEngineId: String? = null,
+                            val actionLabel: String = "Install",
                         )
                         val coreRows = buildList {
                             val pyVerified = runtimeProbe?.pythonAvailable == true
@@ -485,7 +487,14 @@ fun RepairCenterScreen(
                                     isError = runtimeProbe != null && !ffVerified,
                                 ),
                             )
+                            val optionalModuleIds = setOf("gallery_dl", "streamlink", "you_get")
                             runtimeProbe?.packages?.filter { it.moduleName != "yt_dlp" }?.forEach { pkg ->
+                                val isOptional = pkg.moduleName in optionalModuleIds
+                                val extRec = if (isOptional) {
+                                    uiState.externalEngines.firstOrNull { it.id == pkg.moduleName }
+                                } else {
+                                    null
+                                }
                                 val solverSuffix = if (pkg.moduleName == "yt_dlp_ejs") {
                                     when (pkg.solverAssetsOk) {
                                         true -> " • JS solver OK"
@@ -496,17 +505,32 @@ fun RepairCenterScreen(
                                     ""
                                 }
                                 val pkgOk = pkg.available && (pkg.moduleName != "yt_dlp_ejs" || pkg.solverAssetsOk != false)
+                                val isOptionalUninstalled = isOptional && !pkg.available &&
+                                    (extRec == null || extRec.state == EngineInstallState.NOT_INSTALLED)
+                                val isPendingRestart = isOptional && extRec?.state == EngineInstallState.PENDING_RESTART
                                 add(
                                     RuntimeStatusRow(
                                         label = pkg.displayName,
-                                        detail = if (pkg.available) {
-                                            "Imported v${pkg.version ?: "ok"}$solverSuffix"
-                                        } else {
-                                            pkg.error ?: "Import failed"
+                                        detail = when {
+                                            pkg.available -> "Imported v${pkg.version ?: "ok"}$solverSuffix"
+                                            isPendingRestart -> "Updated — restart MediaX to activate & verify"
+                                            isOptionalUninstalled -> "Optional engine • tap Install to download from official PyPI"
+                                            else -> pkg.error ?: "Import failed"
                                         },
-                                        badge = if (pkgOk) "Verified" else "Failed",
+                                        badge = when {
+                                            pkgOk -> "Verified"
+                                            isPendingRestart -> "Restart required"
+                                            isOptionalUninstalled -> "Optional"
+                                            else -> "Failed"
+                                        },
                                         ok = pkgOk,
-                                        isError = !pkgOk,
+                                        isError = !pkgOk && !isOptionalUninstalled && !isPendingRestart,
+                                        actionEngineId = when {
+                                            isOptionalUninstalled -> pkg.moduleName
+                                            isOptional && !pkg.available && !isPendingRestart -> pkg.moduleName
+                                            else -> null
+                                        },
+                                        actionLabel = if (isOptionalUninstalled) "Install" else "Retry",
                                     ),
                                 )
                             }
@@ -569,11 +593,30 @@ fun RepairCenterScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        StatusTag(
-                                            label = row.badge,
-                                            fg = tagFg,
-                                            bg = tagBg,
-                                        )
+                                        if (row.actionEngineId != null) {
+                                            FilledTonalButton(
+                                                onClick = { onInstallOptionalEngine(row.actionEngineId) },
+                                                enabled = uiState.installingOptionalEngineId == null,
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("health_install_${row.actionEngineId}"),
+                                            ) {
+                                                Text(
+                                                    if (uiState.installingOptionalEngineId == row.actionEngineId) {
+                                                        "Installing…"
+                                                    } else {
+                                                        row.actionLabel
+                                                    },
+                                                )
+                                            }
+                                        } else {
+                                            StatusTag(
+                                                label = row.badge,
+                                                fg = tagFg,
+                                                bg = tagBg,
+                                            )
+                                        }
                                     }
                                 }
                             }
