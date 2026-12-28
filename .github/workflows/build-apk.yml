@@ -49,6 +49,47 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Verify Python 3.11 environment
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -m pip --version
+
+      - name: Ensure Android SDK licenses are accepted
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT:-<unset>}"
+          if [ -z "${SDK_ROOT}" ] || [ ! -d "${SDK_ROOT}" ]; then
+            echo "::error::Android SDK directory not found on runner."
+            exit 1
+          fi
+          mkdir -p "${SDK_ROOT}/licenses"
+          SDKMANAGER=""
+          for candidate in \
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "${SDK_ROOT}/cmdline-tools/bin/sdkmanager" \
+            "${SDK_ROOT}/tools/bin/sdkmanager"; do
+            if [ -x "${candidate}" ]; then
+              SDKMANAGER="${candidate}"
+              break
+            fi
+          done
+          if [ -n "${SDKMANAGER}" ]; then
+            echo "Using sdkmanager: ${SDKMANAGER}"
+            set +o pipefail
+            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+          else
+            echo "::warning::sdkmanager not found; writing standard Android SDK license hashes."
+          fi
+          if [ ! -f "${SDK_ROOT}/licenses/android-sdk-license" ]; then
+            printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n8933bad161af4178b1185d1a37fbf41ea5269c55\n" > "${SDK_ROOT}/licenses/android-sdk-license"
+          fi
+          if [ ! -f "${SDK_ROOT}/licenses/android-sdk-preview-license" ]; then
+            printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "${SDK_ROOT}/licenses/android-sdk-preview-license"
+          fi
+
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -91,10 +132,7 @@ jobs:
       - name: Verify embedded Python syntax
         run: python3 -m py_compile app/src/main/python/mediax_engine.py
 
-      - name: Run unit & Robolectric tests
-        run: gradle :app:testDebugUnitTest --stacktrace --no-daemon
-
-      - name: Build debug APK
+      - name: Build universal debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 
       - name: Verify debug APK
@@ -112,28 +150,13 @@ jobs:
             fi
             exit 1
           fi
-          if [ ! -f "${APK_PATH}" ]; then
-            echo "::error::${APK_PATH} is not a regular file."
-            exit 1
-          fi
-          if [ ! -s "${APK_PATH}" ]; then
-            echo "::error::${APK_PATH} is empty."
-            exit 1
-          fi
-          case "${APK_PATH}" in
-            *.apk) ;;
-            *)
-              echo "::error::${APK_PATH} does not have the .apk extension."
-              exit 1
-              ;;
-          esac
-          if [ "${APK_PATH}" != "app/build/outputs/apk/debug/app-debug.apk" ]; then
-            echo "::error::Unexpected APK path: ${APK_PATH}"
+          if [ ! -f "${APK_PATH}" ] || [ ! -s "${APK_PATH}" ]; then
+            echo "::error::${APK_PATH} is missing, empty, or not a regular file."
             exit 1
           fi
           echo "Verified exact debug APK: ${APK_PATH}"
 
-      - name: Verify mandatory embedded engines in APK
+      - name: Verify mandatory embedded engines in universal APK
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -155,6 +178,8 @@ jobs:
               "certifi",
               "mutagen",
               "Cryptodome",
+              "Crypto",
+              "lxml",
               "urllib3",
               "websockets",
           ]
@@ -180,35 +205,65 @@ jobs:
               print("  OK Python packages:", ", ".join(required_py_pkgs))
           PY
 
-      - name: Generate SHA-256 checksum and report APK size
+      - name: Generate universal APK SHA-256 and build lightweight ARM64-only APK
+        id: build_arm64
         run: |
           set -euo pipefail
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          sha256sum "${APK_PATH}" | tee "${APK_PATH}.sha256"
-          stat -c "Universal debug APK size: %s bytes" "${APK_PATH}"
+          APK_DIR="app/build/outputs/apk/debug"
+          UNIVERSAL_APK="${APK_DIR}/app-debug.apk"
+          UNIVERSAL_SHA="${APK_DIR}/app-debug.apk.sha256"
+          ARM64_APK="${APK_DIR}/app-arm64-lightweight.apk"
+          ARM64_SHA="${APK_DIR}/app-arm64-lightweight.apk.sha256"
 
-      - name: Build lightweight ARM64-only debug APK
-        run: |
-          set -euo pipefail
-          cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/app-debug-universal.apk"
+          sha256sum "${UNIVERSAL_APK}" | tee "${UNIVERSAL_SHA}"
+          stat -c "Universal debug APK size: %s bytes" "${UNIVERSAL_APK}"
+
+          # Preserve universal APK and its SHA-256 outside outputs/ because packageDebug cleans sibling files.
+          cp "${UNIVERSAL_APK}" "${RUNNER_TEMP}/app-debug-universal.apk"
+          cp "${UNIVERSAL_SHA}" "${RUNNER_TEMP}/app-debug-universal.apk.sha256"
+
           gradle :app:assembleDebug -Pmediax.arm64Only=true --stacktrace --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/app-arm64-lightweight.apk
-          cp "${RUNNER_TEMP}/app-debug-universal.apk" app/build/outputs/apk/debug/app-debug.apk
-          rm -f "${RUNNER_TEMP}/app-debug-universal.apk"
+
+          mkdir -p "${APK_DIR}"
+          cp "${UNIVERSAL_APK}" "${ARM64_APK}"
+          cp "${RUNNER_TEMP}/app-debug-universal.apk" "${UNIVERSAL_APK}"
+          cp "${RUNNER_TEMP}/app-debug-universal.apk.sha256" "${UNIVERSAL_SHA}"
+          rm -f "${RUNNER_TEMP}/app-debug-universal.apk" "${RUNNER_TEMP}/app-debug-universal.apk.sha256"
+
           python3 - <<'PY'
-          import sys, zipfile
-          with zipfile.ZipFile("app/build/outputs/apk/debug/app-arm64-lightweight.apk", "r") as apk:
-              bad = [n for n in apk.namelist() if "x86_64" in n]
+          import io, sys, zipfile
+          arm64_path = "app/build/outputs/apk/debug/app-arm64-lightweight.apk"
+          required_entries = [
+              "lib/arm64-v8a/libpython3.11.so",
+              "lib/arm64-v8a/libffmpeg.so",
+              "lib/arm64-v8a/libffprobe.so",
+              "lib/arm64-v8a/libqjs.so",
+              "assets/chaquopy/app.imy",
+              "assets/chaquopy/requirements-common.imy",
+              "assets/chaquopy/requirements-arm64-v8a.imy",
+          ]
+          with zipfile.ZipFile(arm64_path, "r") as apk:
+              names = apk.namelist()
+              bad = [n for n in names if "x86_64" in n]
               if bad:
                   print(f"::error::ARM64 lightweight APK still contains x86_64 entries: {bad[:10]}")
                   sys.exit(1)
-          print("Verified ARM64 lightweight APK contains no x86_64 entries.")
+              name_set = set(names)
+              missing = [e for e in required_entries if e not in name_set]
+              if missing:
+                  print(f"::error::ARM64 lightweight APK missing mandatory entries: {missing}")
+                  sys.exit(1)
+          print("Verified ARM64 lightweight APK has all mandatory engines and no x86_64 entries.")
           PY
-          sha256sum app/build/outputs/apk/debug/app-arm64-lightweight.apk | tee app/build/outputs/apk/debug/app-arm64-lightweight.apk.sha256
-          stat -c "ARM64 lightweight APK size: %s bytes" app/build/outputs/apk/debug/app-arm64-lightweight.apk
+
+          sha256sum "${ARM64_APK}" | tee "${ARM64_SHA}"
+          stat -c "ARM64 lightweight APK size: %s bytes" "${ARM64_APK}"
+
+          ls -lh "${UNIVERSAL_APK}" "${UNIVERSAL_SHA}" "${ARM64_APK}" "${ARM64_SHA}"
 
       - name: Upload debug APK artifacts
         id: upload_artifact
+        if: steps.build_arm64.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
@@ -219,27 +274,36 @@ jobs:
             app/build/outputs/apk/debug/app-arm64-lightweight.apk.sha256
           if-no-files-found: error
 
-      - name: Prepare APK release asset
+      - name: Run unit & Robolectric tests
+        id: unit_tests
+        run: gradle :app:testDebugUnitTest --stacktrace --no-daemon
+
+      - name: Prepare APK release assets
         id: prepare_release_asset
+        if: success()
         run: |
           set -euo pipefail
-          SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
           ASSET_DIR="$(mktemp -d "${RUNNER_TEMP}/release-asset-XXXXXX")"
-          DEST_APK="${ASSET_DIR}/app-debug.apk"
-          cp "${SRC_APK}" "${DEST_APK}"
-          if [ ! -f "${DEST_APK}" ] || [ ! -s "${DEST_APK}" ]; then
-            echo "::error::Prepared release asset could not be verified at ${DEST_APK}"
-            exit 1
-          fi
-          echo "asset_path=${DEST_APK}" >> "${GITHUB_OUTPUT}"
-          echo "Prepared release asset with exact filename: app-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "${ASSET_DIR}/app-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk.sha256 "${ASSET_DIR}/app-debug.apk.sha256"
+          cp app/build/outputs/apk/debug/app-arm64-lightweight.apk "${ASSET_DIR}/app-arm64-lightweight.apk"
+          cp app/build/outputs/apk/debug/app-arm64-lightweight.apk.sha256 "${ASSET_DIR}/app-arm64-lightweight.apk.sha256"
+          for f in app-debug.apk app-debug.apk.sha256 app-arm64-lightweight.apk app-arm64-lightweight.apk.sha256; do
+            if [ ! -s "${ASSET_DIR}/${f}" ]; then
+              echo "::error::Prepared release asset missing or empty: ${ASSET_DIR}/${f}"
+              exit 1
+            fi
+          done
+          echo "asset_dir=${ASSET_DIR}" >> "${GITHUB_OUTPUT}"
+          echo "Prepared release assets in ${ASSET_DIR}"
 
       - name: Publish APK to GitHub Releases
         id: publish_release
+        if: success()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          ASSET_PATH: ${{ steps.prepare_release_asset.outputs.asset_path }}
+          ASSET_DIR: ${{ steps.prepare_release_asset.outputs.asset_dir }}
         run: |
           set -euo pipefail
           if ! command -v gh >/dev/null 2>&1; then
@@ -248,20 +312,8 @@ jobs:
           fi
           gh --version
 
-          if [ -z "${ASSET_PATH}" ] || [ ! -f "${ASSET_PATH}" ] || [ ! -s "${ASSET_PATH}" ]; then
-            echo "::error::Prepared release APK is missing or empty."
-            exit 1
-          fi
-          ASSET_NAME="$(basename "${ASSET_PATH}")"
-          case "${ASSET_NAME}" in
-            *.apk) ;;
-            *)
-              echo "::error::Prepared release asset does not end in .apk."
-              exit 1
-              ;;
-          esac
-          if [ "${ASSET_NAME}" != "app-debug.apk" ]; then
-            echo "::error::Release asset filename must be exactly app-debug.apk, got ${ASSET_NAME}."
+          if [ -z "${ASSET_DIR}" ] || [ ! -d "${ASSET_DIR}" ]; then
+            echo "::error::Prepared release asset directory is missing."
             exit 1
           fi
 
@@ -269,18 +321,25 @@ jobs:
           RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
           NOTES_FILE="$(mktemp "${RUNNER_TEMP}/release-notes-XXXXXX.md")"
           cat <<EOF > "${NOTES_FILE}"
-          This is an automatically generated debug APK.
+          This is an automatically generated debug APK build.
 
           - Built by: GitHub Actions
           - GitHub Actions run number: ${GITHUB_RUN_NUMBER}
           - GitHub Actions run attempt: ${GITHUB_RUN_ATTEMPT}
           - Source commit SHA: ${GITHUB_SHA}
+          - Files:
+            - \`app-debug.apk\` (Universal: arm64-v8a + x86_64)
+            - \`app-arm64-lightweight.apk\` (ARM64-only lightweight build)
           - Purpose: Intended for testing only
           - Release type: NOT a Play Store production release
           - Signing: Signed only with a temporary debug keystore
           EOF
 
-          gh release create "${RELEASE_TAG}" "${ASSET_PATH}" \
+          gh release create "${RELEASE_TAG}" \
+            "${ASSET_DIR}/app-debug.apk" \
+            "${ASSET_DIR}/app-debug.apk.sha256" \
+            "${ASSET_DIR}/app-arm64-lightweight.apk" \
+            "${ASSET_DIR}/app-arm64-lightweight.apk.sha256" \
             --target "${GITHUB_SHA}" \
             --title "${RELEASE_TITLE}" \
             --notes-file "${NOTES_FILE}" \
@@ -297,6 +356,7 @@ jobs:
           PUBLISH_OUTCOME: ${{ steps.publish_release.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify_apk.outcome }}
           ARTIFACT_OUTCOME: ${{ steps.upload_artifact.outcome }}
+          TESTS_OUTCOME: ${{ steps.unit_tests.outcome }}
           RELEASE_TAG: ${{ steps.publish_release.outputs.release_tag }}
           RELEASE_TITLE: ${{ steps.publish_release.outputs.release_title }}
         run: |
@@ -304,43 +364,32 @@ jobs:
           if [ "${PUBLISH_OUTCOME}" = "success" ] && [ -n "${RELEASE_TAG}" ]; then
             RELEASE_URL="$(gh release view "${RELEASE_TAG}" --json url --jq '.url')"
             DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+            ARM64_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-arm64-lightweight.apk"
             echo "Release tag: ${RELEASE_TAG}"
             echo "Release title: ${RELEASE_TITLE}"
             echo "Release page URL: ${RELEASE_URL}"
-            echo "APK filename: app-debug.apk"
-            echo "DIRECT APK DOWNLOAD: ${DIRECT_URL}"
+            echo "DIRECT APK DOWNLOAD (Universal): ${DIRECT_URL}"
+            echo "DIRECT APK DOWNLOAD (ARM64): ${ARM64_URL}"
             echo "Backup Actions artifact: app-debug-apk"
             {
               echo "## DIRECT APK DOWNLOAD"
               echo ""
-              echo "${DIRECT_URL}"
-              echo ""
+              echo "- **Universal:** ${DIRECT_URL}"
+              echo "- **ARM64 Lightweight:** ${ARM64_URL}"
               echo "- **Release tag:** \`${RELEASE_TAG}\`"
               echo "- **Release title:** ${RELEASE_TITLE}"
               echo "- **Release page:** ${RELEASE_URL}"
-              echo "- **APK filename:** \`app-debug.apk\`"
-              echo "- **Backup artifact:** The normal GitHub Actions artifact \`app-debug-apk\` remains available as a backup."
+              echo "- **Backup artifact:** \`app-debug-apk\`"
             } >> "${GITHUB_STEP_SUMMARY}"
           else
-            echo "::warning::GitHub Release publishing did not succeed."
-            if [ "${VERIFY_OUTCOME}" = "success" ]; then
-              echo "The debug APK build succeeded (app/build/outputs/apk/debug/app-debug.apk)."
-            fi
-            if [ "${ARTIFACT_OUTCOME}" = "success" ]; then
-              echo "The GitHub Actions artifact named app-debug-apk remains available."
-            fi
-            echo "Do not use the latest-release direct download link for this run until release publishing succeeds."
+            echo "::warning::GitHub Release publishing did not run or did not succeed."
             {
-              echo "## GitHub Release Publishing Warning"
+              echo "## Build Status Summary"
               echo ""
-              echo "Release publishing failed for this workflow run."
-              if [ "${VERIFY_OUTCOME}" = "success" ]; then
-                echo "- Debug APK build **succeeded**."
-              fi
-              if [ "${ARTIFACT_OUTCOME}" = "success" ]; then
-                echo "- The GitHub Actions artifact named \`app-debug-apk\` remains available."
-              fi
-              echo "- The new APK is **not** confirmed available through the latest-release direct download link."
+              echo "- Debug APK build: \`${VERIFY_OUTCOME}\`"
+              echo "- Actions artifact \`app-debug-apk\`: \`${ARTIFACT_OUTCOME}\`"
+              echo "- Unit & Robolectric tests: \`${TESTS_OUTCOME}\`"
+              echo "- GitHub Release publish: \`${PUBLISH_OUTCOME}\`"
             } >> "${GITHUB_STEP_SUMMARY}"
           fi
 
@@ -380,6 +429,38 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: Ensure Android SDK licenses are accepted
+        if: steps.check_secrets.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "${SDK_ROOT}" ] || [ ! -d "${SDK_ROOT}" ]; then
+            echo "::error::Android SDK directory not found on runner."
+            exit 1
+          fi
+          mkdir -p "${SDK_ROOT}/licenses"
+          SDKMANAGER=""
+          for candidate in \
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "${SDK_ROOT}/cmdline-tools/bin/sdkmanager" \
+            "${SDK_ROOT}/tools/bin/sdkmanager"; do
+            if [ -x "${candidate}" ]; then
+              SDKMANAGER="${candidate}"
+              break
+            fi
+          done
+          if [ -n "${SDKMANAGER}" ]; then
+            set +o pipefail
+            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+          fi
+          if [ ! -f "${SDK_ROOT}/licenses/android-sdk-license" ]; then
+            printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n8933bad161af4178b1185d1a37fbf41ea5269c55\n" > "${SDK_ROOT}/licenses/android-sdk-license"
+          fi
+          if [ ! -f "${SDK_ROOT}/licenses/android-sdk-preview-license" ]; then
+            printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "${SDK_ROOT}/licenses/android-sdk-preview-license"
+          fi
 
       - name: Set up Gradle 9.3.1
         if: steps.check_secrets.outputs.configured == 'true'
