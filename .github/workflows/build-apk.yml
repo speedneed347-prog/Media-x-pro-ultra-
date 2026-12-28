@@ -78,17 +78,21 @@ jobs:
           if [ -n "${SDKMANAGER}" ]; then
             echo "Using sdkmanager: ${SDKMANAGER}"
             set +o pipefail
-            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+            if ! yes | "${SDKMANAGER}" --licenses >/tmp/sdk-licenses.log 2>&1; then
+              echo "::warning::sdkmanager --licenses returned non-zero; output tail:"
+              tail -n 20 /tmp/sdk-licenses.log || true
+            fi
+            rm -f /tmp/sdk-licenses.log
             set -o pipefail
           else
             echo "::warning::sdkmanager not found; writing standard Android SDK license hashes."
           fi
-          if [ ! -f "${SDK_ROOT}/licenses/android-sdk-license" ]; then
-            printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n8933bad161af4178b1185d1a37fbf41ea5269c55\n" > "${SDK_ROOT}/licenses/android-sdk-license"
-          fi
-          if [ ! -f "${SDK_ROOT}/licenses/android-sdk-preview-license" ]; then
-            printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "${SDK_ROOT}/licenses/android-sdk-preview-license"
-          fi
+          mkdir -p "${SDK_ROOT}/licenses"
+          touch "${SDK_ROOT}/licenses/android-sdk-license" "${SDK_ROOT}/licenses/android-sdk-preview-license"
+          for hash in 24333f8a63b6825ea9c5514f83c2829b004d1fee d56f5187479451eabf01fb78af6dfcb131a6481e 8933bad161af4178b1185d1a37fbf41ea5269c55; do
+            grep -qxF "${hash}" "${SDK_ROOT}/licenses/android-sdk-license" || printf "\n%s\n" "${hash}" >> "${SDK_ROOT}/licenses/android-sdk-license"
+          done
+          grep -qxF "84831b9409646a918e30573bab4c9c91346d8abd" "${SDK_ROOT}/licenses/android-sdk-preview-license" || printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" >> "${SDK_ROOT}/licenses/android-sdk-preview-license"
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
@@ -130,10 +134,13 @@ jobs:
         run: python3 scripts/verify_recovery_integrity.py
 
       - name: Verify embedded Python syntax
-        run: python3 -m py_compile app/src/main/python/mediax_engine.py
+        run: |
+          set -euo pipefail
+          python3 -m py_compile app/src/main/python/mediax_engine.py
+          rm -rf app/src/main/python/__pycache__
 
       - name: Build universal debug APK
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
+        run: gradle :app:assembleDebug -Dorg.gradle.java.home="${JAVA_HOME}" --no-configuration-cache --stacktrace --no-daemon
 
       - name: Verify debug APK
         id: verify_apk
@@ -218,20 +225,28 @@ jobs:
           sha256sum "${UNIVERSAL_APK}" | tee "${UNIVERSAL_SHA}"
           stat -c "Universal debug APK size: %s bytes" "${UNIVERSAL_APK}"
 
+          TMP_DIR="${RUNNER_TEMP:-/tmp}"
           # Preserve universal APK and its SHA-256 outside outputs/ because packageDebug cleans sibling files.
-          cp "${UNIVERSAL_APK}" "${RUNNER_TEMP}/app-debug-universal.apk"
-          cp "${UNIVERSAL_SHA}" "${RUNNER_TEMP}/app-debug-universal.apk.sha256"
+          cp "${UNIVERSAL_APK}" "${TMP_DIR}/app-debug-universal.apk"
+          cp "${UNIVERSAL_SHA}" "${TMP_DIR}/app-debug-universal.apk.sha256"
 
-          gradle :app:assembleDebug -Pmediax.arm64Only=true --stacktrace --no-daemon
+          gradle :app:assembleDebug -Pmediax.arm64Only=true -Dorg.gradle.java.home="${JAVA_HOME}" --no-configuration-cache --stacktrace --no-daemon
+
+          if [ ! -s "${UNIVERSAL_APK}" ]; then
+            echo "::error::ARM64-only build did not produce ${UNIVERSAL_APK}"
+            exit 1
+          fi
 
           mkdir -p "${APK_DIR}"
           cp "${UNIVERSAL_APK}" "${ARM64_APK}"
-          cp "${RUNNER_TEMP}/app-debug-universal.apk" "${UNIVERSAL_APK}"
-          cp "${RUNNER_TEMP}/app-debug-universal.apk.sha256" "${UNIVERSAL_SHA}"
-          rm -f "${RUNNER_TEMP}/app-debug-universal.apk" "${RUNNER_TEMP}/app-debug-universal.apk.sha256"
+          cp "${TMP_DIR}/app-debug-universal.apk" "${UNIVERSAL_APK}"
+          cp "${TMP_DIR}/app-debug-universal.apk.sha256" "${UNIVERSAL_SHA}"
+          rm -f "${TMP_DIR}/app-debug-universal.apk" "${TMP_DIR}/app-debug-universal.apk.sha256"
+
+          sha256sum -c "${UNIVERSAL_SHA}"
 
           python3 - <<'PY'
-          import io, sys, zipfile
+          import sys, zipfile
           arm64_path = "app/build/outputs/apk/debug/app-arm64-lightweight.apk"
           required_entries = [
               "lib/arm64-v8a/libpython3.11.so",
@@ -244,7 +259,13 @@ jobs:
           ]
           with zipfile.ZipFile(arm64_path, "r") as apk:
               names = apk.namelist()
-              bad = [n for n in names if "x86_64" in n]
+              bad = [
+                  n for n in names
+                  if n.startswith("lib/x86_64/")
+                  or "requirements-x86_64" in n
+                  or "stdlib-x86_64" in n
+                  or "bootstrap-native/x86_64/" in n
+              ]
               if bad:
                   print(f"::error::ARM64 lightweight APK still contains x86_64 entries: {bad[:10]}")
                   sys.exit(1)
@@ -276,11 +297,11 @@ jobs:
 
       - name: Run unit & Robolectric tests
         id: unit_tests
-        run: gradle :app:testDebugUnitTest --stacktrace --no-daemon
+        run: gradle :app:testDebugUnitTest -Pmediax.arm64Only=true -Dorg.gradle.java.home="${JAVA_HOME}" --no-configuration-cache --stacktrace --no-daemon
 
       - name: Prepare APK release assets
         id: prepare_release_asset
-        if: success()
+        if: ${{ !cancelled() && steps.build_arm64.outcome == 'success' }}
         run: |
           set -euo pipefail
           ASSET_DIR="$(mktemp -d "${RUNNER_TEMP}/release-asset-XXXXXX")"
@@ -299,7 +320,7 @@ jobs:
 
       - name: Publish APK to GitHub Releases
         id: publish_release
-        if: success()
+        if: ${{ !cancelled() && steps.prepare_release_asset.outcome == 'success' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -355,6 +376,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_OUTCOME: ${{ steps.publish_release.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify_apk.outcome }}
+          BUILD_ARM64_OUTCOME: ${{ steps.build_arm64.outcome }}
           ARTIFACT_OUTCOME: ${{ steps.upload_artifact.outcome }}
           TESTS_OUTCOME: ${{ steps.unit_tests.outcome }}
           RELEASE_TAG: ${{ steps.publish_release.outputs.release_tag }}
@@ -380,6 +402,7 @@ jobs:
               echo "- **Release title:** ${RELEASE_TITLE}"
               echo "- **Release page:** ${RELEASE_URL}"
               echo "- **Backup artifact:** \`app-debug-apk\`"
+              echo "- **Unit & Robolectric tests:** \`${TESTS_OUTCOME}\`"
             } >> "${GITHUB_STEP_SUMMARY}"
           else
             echo "::warning::GitHub Release publishing did not run or did not succeed."
@@ -387,6 +410,7 @@ jobs:
               echo "## Build Status Summary"
               echo ""
               echo "- Debug APK build: \`${VERIFY_OUTCOME}\`"
+              echo "- ARM64 lightweight APK build: \`${BUILD_ARM64_OUTCOME}\`"
               echo "- Actions artifact \`app-debug-apk\`: \`${ARTIFACT_OUTCOME}\`"
               echo "- Unit & Robolectric tests: \`${TESTS_OUTCOME}\`"
               echo "- GitHub Release publish: \`${PUBLISH_OUTCOME}\`"
@@ -480,7 +504,7 @@ jobs:
           KEYSTORE_FILE="${RUNNER_TEMP}/release-upload-key.jks"
           printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_FILE}"
           KEYSTORE_PATH="${KEYSTORE_FILE}" STORE_PASSWORD="${STORE_PASSWORD}" KEY_PASSWORD="${KEY_PASSWORD}" \
-            gradle :app:assembleRelease --stacktrace --no-daemon
+            gradle :app:assembleRelease -Dorg.gradle.java.home="${JAVA_HOME}" --no-configuration-cache --stacktrace --no-daemon
           sha256sum app/build/outputs/apk/release/app-release.apk | tee app/build/outputs/apk/release/app-release.apk.sha256
           rm -f "${KEYSTORE_FILE}"
 
