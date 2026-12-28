@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,11 +12,25 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.outlined.Audiotrack
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Loop
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,9 +102,9 @@ private val PlayerCardBg = Color(0xFF1E2024)
 private val PlayerDivider = Color(0xFF2C2F35)
 
 /**
- * Full 14-item Video Player Three-Dot Menu where every single item invokes real functionality.
+ * Full 14-item Video Player Three-Dot Menu rendered as a sleek, translucent right-side
+ * floating panel so the playing video stays clearly visible beside and behind the controls.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VideoThreeDotMenuSheet(
     speedLabel: String,
@@ -111,75 +127,124 @@ fun VideoThreeDotMenuSheet(
     onTips: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = BottomSheetTopShape,
-        containerColor = PlayerSheetBg,
-        contentColor = Color.White,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                "Playback Options",
-                style = MaterialTheme.typography.titleLarge,
-                color = Color.White,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+    BackHandler(onBack = onDismiss)
+
+    val panelBg = Color(0xBD151619) // Translucent neutral charcoal (~74% opacity)
+    val borderColor = Color.White.copy(alpha = 0.08f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.16f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
             )
-            MenuActionRow(Icons.Outlined.Lock, "Lock", "Disable accidental screen touches", onLock)
-            MenuActionRow(Icons.Outlined.Bedtime, "Sleep Timer", sleepLabel ?: "Off", onSleepTimer)
-            MenuActionRow(Icons.Outlined.Speed, "Playback Speed", speedLabel, onSpeed)
-            MenuActionRow(Icons.Outlined.Timer, "Jump to Time", "Seek to exact timestamp", onJumpToTime)
-            MenuActionRow(Icons.Outlined.GraphicEq, "Equalizer", "10-band EQ, Bass Boost & Virtualizer", onEqualizer)
-            HorizontalDivider(color = PlayerDivider, modifier = Modifier.padding(vertical = 4.dp))
-            MenuActionRow(Icons.Outlined.Headphones, "Play as Audio", "Background playback & lock-screen controls", onPlayAsAudio, accent = true)
-            MenuActionRow(Icons.Outlined.PictureInPictureAlt, "Pop-Up Player (PiP)", "Continue watching in floating window", onPictureInPicture)
-            MenuActionRow(Icons.Outlined.Repeat, "Repeat Mode", repeatLabel, onRepeatMode)
-            HorizontalDivider(color = PlayerDivider, modifier = Modifier.padding(vertical = 4.dp))
-            MenuActionRow(Icons.Outlined.Info, "Video Information", "FFprobe codecs, FPS, bitrates & streams", onVideoInfo)
-            MenuActionRow(Icons.Outlined.Bookmarks, "Bookmarks", "Saved timestamps for this video", onBookmarks)
-            MenuActionRow(Icons.Outlined.Repeat, "A–B Repeat", abSummary ?: "Loop a custom segment", onAbRepeat)
-            MenuActionRow(Icons.Outlined.PlaylistAdd, "Save Playlist", "Save current queue as a playlist", onSavePlaylist)
-            HorizontalDivider(color = PlayerDivider, modifier = Modifier.padding(vertical = 4.dp))
-            MenuActionRow(Icons.Outlined.Settings, "Control Settings", "Gestures, defaults & audio behavior", onControlSettings)
-            MenuActionRow(Icons.Outlined.HelpOutline, "Video Player Tips", "Gesture shortcuts guide", onTips)
+            .testTag("video_three_dot_side_menu"),
+    ) {
+        Surface(
+            color = panelBg,
+            contentColor = Color.White,
+            shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .width(244.dp)
+                .fillMaxHeight()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+                .padding(vertical = 8.dp)
+                .border(
+                    width = 1.dp,
+                    color = borderColor,
+                    shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp),
+                )
+                // Consume clicks inside the panel so they don't dismiss via backdrop
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                SideMenuActionRow(Icons.Outlined.Lock, "Lock", null, onLock)
+                SideMenuActionRow(Icons.Outlined.Bedtime, "Sleep timer", sleepLabel, onSleepTimer)
+                SideMenuActionRow(
+                    Icons.Outlined.Speed,
+                    "Playback speed",
+                    speedLabel.takeIf { it != "1.00x" },
+                    onSpeed,
+                )
+                SideMenuActionRow(Icons.Outlined.Timer, "Jump to Time", null, onJumpToTime)
+                SideMenuActionRow(Icons.Outlined.Tune, "Equalizer", null, onEqualizer)
+                SideMenuActionRow(Icons.Outlined.Audiotrack, "Play as audio", null, onPlayAsAudio)
+                SideMenuActionRow(Icons.Outlined.PictureInPictureAlt, "Pop-Up player", null, onPictureInPicture)
+                SideMenuActionRow(
+                    Icons.Outlined.Repeat,
+                    "Repeat mode",
+                    repeatLabel.takeIf { it != "Off" }?.removePrefix("Repeat "),
+                    onRepeatMode,
+                )
+                SideMenuActionRow(Icons.Outlined.Info, "Video information", null, onVideoInfo)
+                SideMenuActionRow(Icons.Outlined.BookmarkBorder, "Bookmarks", null, onBookmarks)
+                SideMenuActionRow(
+                    Icons.Outlined.Loop,
+                    "A–B repeat",
+                    abSummary?.let { if (it.contains("→")) "On" else "A" },
+                    onAbRepeat,
+                )
+                SideMenuActionRow(Icons.AutoMirrored.Outlined.PlaylistAdd, "Save Playlist", null, onSavePlaylist)
+                SideMenuActionRow(Icons.Outlined.Settings, "Control settings", null, onControlSettings)
+                SideMenuActionRow(Icons.Outlined.AutoAwesome, "Video player tips", null, onTips)
+            }
         }
     }
 }
 
 @Composable
-private fun MenuActionRow(
+private fun SideMenuActionRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
+    badge: String?,
     onClick: () -> Unit,
-    accent: Boolean = false,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
-            tint = if (accent) VlcAccent else Color(0xFFD0D4DA),
-            modifier = Modifier.size(22.dp),
+            contentDescription = title,
+            tint = Color.White.copy(alpha = 0.94f),
+            modifier = Modifier.size(21.dp),
         )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = if (accent) VlcAccent else Color.White)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA0A6), maxLines = 1)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
+            color = Color.White.copy(alpha = 0.96f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!badge.isNullOrBlank()) {
+            Text(
+                text = badge,
+                style = TabularNumberStyle.copy(color = VlcAccent, fontSize = 11.5.sp),
+                maxLines = 1,
+            )
         }
     }
 }

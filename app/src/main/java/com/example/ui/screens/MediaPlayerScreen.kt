@@ -16,6 +16,8 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -339,6 +341,11 @@ fun MediaPlayerScreen(
                     AspectResizeMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     AspectResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 }
+            },
+            onRelease = { pv ->
+                // Safely detach the shared ExoPlayer from the destroyed SurfaceView
+                // to prevent surface conflicts/crashes when switching Audio -> Video.
+                pv.player = null
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -912,75 +919,79 @@ fun MediaPlayerScreen(
                 }
             }
         }
-    }
-
-    // 14-item Video Three-Dot Menu
-    if (showThreeDotMenu && !isInPipMode) {
-        VideoThreeDotMenuSheet(
-            speedLabel = speedLabel,
-            repeatLabel = repeatLabel,
-            sleepLabel = state.sleepTimerRemainingMs?.let { Formatters.duration(it) },
-            abSummary = abSummary,
-            onLock = {
-                showThreeDotMenu = false
-                isLocked = true
-                controlsVisible = true
-                overlayBadgeText = "Screen locked"
-            },
-            onSleepTimer = {
-                showThreeDotMenu = false
-                showSleepTimerSheet = true
-            },
-            onSpeed = {
-                showThreeDotMenu = false
-                showSpeedSheet = true
-            },
-            onJumpToTime = {
-                showThreeDotMenu = false
-                showJumpDialog = true
-            },
-            onEqualizer = {
-                showThreeDotMenu = false
-                onOpenEqualizer()
-            },
-            onPlayAsAudio = {
-                showThreeDotMenu = false
-                viewModel.switchToAudioMode(expanded = true)
-            },
-            onPictureInPicture = {
-                showThreeDotMenu = false
-                onEnterPip()
-            },
-            onRepeatMode = {
-                viewModel.cycleRepeatMode()
-            },
-            onVideoInfo = {
-                showThreeDotMenu = false
-                viewModel.refreshFfprobeInfo()
-                showVideoInfoSheet = true
-            },
-            onBookmarks = {
-                showThreeDotMenu = false
-                showBookmarksSheet = true
-            },
-            onAbRepeat = {
-                showThreeDotMenu = false
-                viewModel.toggleAbPoint()
-            },
-            onSavePlaylist = {
-                showThreeDotMenu = false
-                showSavePlaylistDialog = true
-            },
-            onControlSettings = {
-                showThreeDotMenu = false
-                onOpenPlayerSettings()
-            },
-            onTips = {
-                showThreeDotMenu = false
-                showTipsDialog = true
-            },
-            onDismiss = { showThreeDotMenu = false },
-        )
+        // 14-item Translucent Right-Side Floating Menu (matches VLC screenshot)
+        AnimatedVisibility(
+            visible = showThreeDotMenu && !isInPipMode,
+            enter = fadeIn() + slideInHorizontally { it / 2 },
+            exit = fadeOut() + slideOutHorizontally { it / 2 },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            VideoThreeDotMenuSheet(
+                speedLabel = speedLabel,
+                repeatLabel = repeatLabel,
+                sleepLabel = state.sleepTimerRemainingMs?.let { Formatters.duration(it) },
+                abSummary = abSummary,
+                onLock = {
+                    showThreeDotMenu = false
+                    isLocked = true
+                    controlsVisible = true
+                    overlayBadgeText = "Screen locked"
+                },
+                onSleepTimer = {
+                    showThreeDotMenu = false
+                    showSleepTimerSheet = true
+                },
+                onSpeed = {
+                    showThreeDotMenu = false
+                    showSpeedSheet = true
+                },
+                onJumpToTime = {
+                    showThreeDotMenu = false
+                    showJumpDialog = true
+                },
+                onEqualizer = {
+                    showThreeDotMenu = false
+                    onOpenEqualizer()
+                },
+                onPlayAsAudio = {
+                    showThreeDotMenu = false
+                    viewModel.switchToAudioMode(expanded = true)
+                },
+                onPictureInPicture = {
+                    showThreeDotMenu = false
+                    onEnterPip()
+                },
+                onRepeatMode = {
+                    viewModel.cycleRepeatMode()
+                },
+                onVideoInfo = {
+                    showThreeDotMenu = false
+                    viewModel.refreshFfprobeInfo()
+                    showVideoInfoSheet = true
+                },
+                onBookmarks = {
+                    showThreeDotMenu = false
+                    showBookmarksSheet = true
+                },
+                onAbRepeat = {
+                    showThreeDotMenu = false
+                    viewModel.toggleAbPoint()
+                },
+                onSavePlaylist = {
+                    showThreeDotMenu = false
+                    showSavePlaylistDialog = true
+                },
+                onControlSettings = {
+                    showThreeDotMenu = false
+                    onOpenPlayerSettings()
+                },
+                onTips = {
+                    showThreeDotMenu = false
+                    showTipsDialog = true
+                },
+                onDismiss = { showThreeDotMenu = false },
+            )
+        }
     }
 
     if (showTracksSheet && !isInPipMode) {

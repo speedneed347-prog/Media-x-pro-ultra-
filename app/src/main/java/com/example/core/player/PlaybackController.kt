@@ -22,11 +22,16 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import android.content.ComponentName
+import androidx.core.app.NotificationManagerCompat
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.example.core.service.AudioPlaybackService
 import com.example.data.local.MediaXDatabase
 import com.example.data.repository.PlayerSettingsRepository
 import com.example.data.repository.PlaylistRepository
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,6 +67,8 @@ class PlaybackController private constructor(private val appContext: Context) {
                 .build(),
             /* handleAudioFocus = */ true,
         )
+        .setSeekBackIncrementMs(10_000L)
+        .setSeekForwardIncrementMs(10_000L)
         .build()
 
     private val _uiState = MutableStateFlow(
@@ -87,6 +94,7 @@ class PlaybackController private constructor(private val appContext: Context) {
     private var lastLoadedSubtitleUri: Uri? = null
     private var lastLoadedSubtitleMediaId: String? = null
     private var noisyReceiverRegistered = false
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -240,10 +248,14 @@ class PlaybackController private constructor(private val appContext: Context) {
     }
 
     private fun buildMediaItem(req: PlayerMediaRequest, subConfig: MediaItem.SubtitleConfiguration? = null): MediaItem {
+        val artwork = req.artworkUrl?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?: if (req.isLocalFile) req.uri else null
         val metadata = MediaMetadata.Builder()
             .setTitle(req.title)
+            .setDisplayTitle(req.title)
             .setArtist(req.subtitle)
-            .setArtworkUri(req.artworkUrl?.let { runCatching { Uri.parse(it) }.getOrNull() })
+            .setSubtitle(req.subtitle)
+            .setArtworkUri(artwork)
             .build()
         val builder = MediaItem.Builder()
             .setMediaId(req.id)
@@ -646,21 +658,44 @@ class PlaybackController private constructor(private val appContext: Context) {
             _uiState.update { it.copy(audioServiceActive = false) }
             return
         }
+        if (mediaControllerFuture != null) {
+            _uiState.update { it.copy(audioServiceActive = true) }
+            return
+        }
         runCatching {
-            val intent = Intent(appContext, AudioPlaybackService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                appContext.startForegroundService(intent)
-            } else {
-                appContext.startService(intent)
+            val token = SessionToken(appContext, ComponentName(appContext, AudioPlaybackService::class.java))
+            val future = MediaController.Builder(appContext, token).buildAsync()
+            mediaControllerFuture = future
+            future.addListener(
+                {
+                    if (mediaControllerFuture === future) {
+                        val connected = runCatching { future.get().isConnected }.getOrDefault(false)
+                        _uiState.update { it.copy(audioServiceActive = connected) }
+                    }
+                },
+                ContextCompat.getMainExecutor(appContext),
+            )
+            // Start service normally (non-foreground) so Android never enforces a 5s crash timer
+            // before MediaSessionService promotes itself once playback is active.
+            runCatching {
+                appContext.startService(Intent(appContext, AudioPlaybackService::class.java))
             }
             _uiState.update { it.copy(audioServiceActive = true) }
         }.onFailure {
+            mediaControllerFuture = null
             _uiState.update { it.copy(audioServiceActive = false) }
             postBanner("Background audio notification unavailable")
         }
     }
 
     fun stopAudioService() {
+        mediaControllerFuture?.let { future ->
+            runCatching { MediaController.releaseFuture(future) }
+            mediaControllerFuture = null
+        }
+        runCatching {
+            NotificationManagerCompat.from(appContext).cancel(AudioPlaybackService.NOTIFICATION_ID)
+        }
         runCatching {
             appContext.stopService(Intent(appContext, AudioPlaybackService::class.java))
         }
