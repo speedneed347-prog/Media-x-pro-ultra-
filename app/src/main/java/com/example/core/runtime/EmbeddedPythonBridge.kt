@@ -717,6 +717,9 @@ class EmbeddedPythonBridge(private val context: Context?) {
             )
         }
         val paths = locateNativeBinaries()
+        val ytdlpCacheDir = appContext?.cacheDir?.let {
+            File(it, "ytdlp_cache").apply { mkdirs() }.absolutePath
+        }
         return try {
             val rawJson = module().callAttr(
                 "extract_media",
@@ -725,6 +728,7 @@ class EmbeddedPythonBridge(private val context: Context?) {
                 paths.quickJsPath,
                 cookiesFile?.takeIf { it.exists() && it.length() > 0L }?.absolutePath,
                 paths.ldLibraryPath,
+                ytdlpCacheDir,
             ).toString()
             parseExtractJson(url, rawJson)
         } catch (t: Throwable) {
@@ -753,6 +757,9 @@ class EmbeddedPythonBridge(private val context: Context?) {
             )
         }
         val paths = locateNativeBinaries()
+        val ytdlpCacheDir = appContext?.cacheDir?.let {
+            File(it, "ytdlp_cache").apply { mkdirs() }.absolutePath
+        }
         val cb = object : PythonProgressCallback {
             override fun onProgress(status: String, downloaded: Long, total: Long, speed: Long, eta: Long) {
                 onProgress(status, downloaded, total, speed, eta)
@@ -770,6 +777,7 @@ class EmbeddedPythonBridge(private val context: Context?) {
                 cookiesFile?.takeIf { it.exists() && it.length() > 0L }?.absolutePath,
                 cb,
                 paths.ldLibraryPath,
+                ytdlpCacheDir,
             ).toString()
             parseDownloadJson(rawJson)
         } catch (t: Throwable) {

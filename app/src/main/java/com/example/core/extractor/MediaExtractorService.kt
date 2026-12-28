@@ -158,7 +158,8 @@ class MediaExtractorService(
                                 summary = pyOutcome.errorMessage,
                                 overrideExtractor = pyOutcome.extractor,
                             )
-                            val fallback = probeAndExtract(trimmed, host)
+                            val isYoutubeHost = host.contains("youtube.com") || host.contains("youtu.be")
+                            val fallback = if (isYoutubeHost) null else probeAndExtract(trimmed, host)
                             if (fallback is ExtractResult.Ok && fallback.media.formats.isNotEmpty()) {
                                 fallback
                             } else {
