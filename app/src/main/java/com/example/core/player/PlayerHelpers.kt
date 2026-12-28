@@ -99,6 +99,8 @@ object TrackInspector {
                     language = lang,
                     isSelected = selected,
                     isAudio = type == C.TRACK_TYPE_AUDIO,
+                    codec = fmt.sampleMimeType ?: fmt.codecs,
+                    channels = fmt.channelCount.coerceAtLeast(0),
                 )
                 if (type == C.TRACK_TYPE_AUDIO) audio += info else subs += info
             }

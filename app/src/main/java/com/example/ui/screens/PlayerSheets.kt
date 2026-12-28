@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,58 +14,101 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.core.player.MediaTrackInfo
 import com.example.core.player.PlayerMediaDetails
+import com.example.core.player.SubtitleStyleConfig
+import com.example.data.local.MediaBookmarkEntity
 import com.example.ui.components.MetaRow
 import com.example.ui.theme.BottomSheetTopShape
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.VlcAccent
 import com.example.util.Formatters
+import kotlin.math.roundToInt
 
-private val PlayerSheetBg = Color(0xFF1C1C1E)
-private val PlayerCardBg = Color(0xFF28282B)
+private val PlayerSheetBg = Color(0xFF141517)
+private val PlayerCardBg = Color(0xFF1E2024)
+private val PlayerDivider = Color(0xFF2C2F35)
 
+/**
+ * Full 14-item Video Player Three-Dot Menu where every single item invokes real functionality.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TracksBottomSheet(
-    audioTracks: List<MediaTrackInfo>,
-    subtitleTracks: List<MediaTrackInfo>,
-    subtitlesDisabled: Boolean,
-    onSelectAudio: (MediaTrackInfo) -> Unit,
-    onSelectSubtitle: (MediaTrackInfo) -> Unit,
-    onDisableSubtitles: () -> Unit,
-    onLoadExternalSubtitle: () -> Unit,
+fun VideoThreeDotMenuSheet(
+    speedLabel: String,
+    repeatLabel: String,
+    sleepLabel: String?,
+    abSummary: String?,
+    onLock: () -> Unit,
+    onSleepTimer: () -> Unit,
+    onSpeed: () -> Unit,
+    onJumpToTime: () -> Unit,
+    onEqualizer: () -> Unit,
+    onPlayAsAudio: () -> Unit,
+    onPictureInPicture: () -> Unit,
+    onRepeatMode: () -> Unit,
+    onVideoInfo: () -> Unit,
+    onBookmarks: () -> Unit,
+    onAbRepeat: () -> Unit,
+    onSavePlaylist: () -> Unit,
+    onControlSettings: () -> Unit,
+    onTips: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -77,14 +123,99 @@ fun TracksBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                "Playback Options",
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            )
+            MenuActionRow(Icons.Outlined.Lock, "Lock", "Disable accidental screen touches", onLock)
+            MenuActionRow(Icons.Outlined.Bedtime, "Sleep Timer", sleepLabel ?: "Off", onSleepTimer)
+            MenuActionRow(Icons.Outlined.Speed, "Playback Speed", speedLabel, onSpeed)
+            MenuActionRow(Icons.Outlined.Timer, "Jump to Time", "Seek to exact timestamp", onJumpToTime)
+            MenuActionRow(Icons.Outlined.GraphicEq, "Equalizer", "10-band EQ, Bass Boost & Virtualizer", onEqualizer)
+            HorizontalDivider(color = PlayerDivider, modifier = Modifier.padding(vertical = 4.dp))
+            MenuActionRow(Icons.Outlined.Headphones, "Play as Audio", "Background playback & lock-screen controls", onPlayAsAudio, accent = true)
+            MenuActionRow(Icons.Outlined.PictureInPictureAlt, "Pop-Up Player (PiP)", "Continue watching in floating window", onPictureInPicture)
+            MenuActionRow(Icons.Outlined.Repeat, "Repeat Mode", repeatLabel, onRepeatMode)
+            HorizontalDivider(color = PlayerDivider, modifier = Modifier.padding(vertical = 4.dp))
+            MenuActionRow(Icons.Outlined.Info, "Video Information", "FFprobe codecs, FPS, bitrates & streams", onVideoInfo)
+            MenuActionRow(Icons.Outlined.Bookmarks, "Bookmarks", "Saved timestamps for this video", onBookmarks)
+            MenuActionRow(Icons.Outlined.Repeat, "A–B Repeat", abSummary ?: "Loop a custom segment", onAbRepeat)
+            MenuActionRow(Icons.Outlined.PlaylistAdd, "Save Playlist", "Save current queue as a playlist", onSavePlaylist)
+            HorizontalDivider(color = PlayerDivider, modifier = Modifier.padding(vertical = 4.dp))
+            MenuActionRow(Icons.Outlined.Settings, "Control Settings", "Gestures, defaults & audio behavior", onControlSettings)
+            MenuActionRow(Icons.Outlined.HelpOutline, "Video Player Tips", "Gesture shortcuts guide", onTips)
+        }
+    }
+}
+
+@Composable
+private fun MenuActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    accent: Boolean = false,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (accent) VlcAccent else Color(0xFFD0D4DA),
+            modifier = Modifier.size(22.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = if (accent) VlcAccent else Color.White)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA0A6), maxLines = 1)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun TracksAndSubtitleSheet(
+    audioTracks: List<MediaTrackInfo>,
+    subtitleTracks: List<MediaTrackInfo>,
+    subtitlesDisabled: Boolean,
+    subtitleStyle: SubtitleStyleConfig,
+    hasExternalSubtitle: Boolean,
+    onSelectAudio: (MediaTrackInfo) -> Unit,
+    onSelectSubtitle: (MediaTrackInfo) -> Unit,
+    onDisableSubtitles: () -> Unit,
+    onLoadExternalSubtitle: () -> Unit,
+    onUpdateSubtitleStyle: ((SubtitleStyleConfig) -> SubtitleStyleConfig) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = BottomSheetTopShape,
+        containerColor = PlayerSheetBg,
+        contentColor = Color.White,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Outlined.GraphicEq, contentDescription = null, tint = VlcAccent)
                 Text("Audio & Subtitles", style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
@@ -94,25 +225,29 @@ fun TracksBottomSheet(
                 Text("Default embedded audio", style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA0A6))
             } else {
                 audioTracks.forEach { track ->
+                    val meta = listOfNotNull(
+                        track.codec?.substringAfter('/'),
+                        track.channels.takeIf { it > 0 }?.let { "${it}ch" },
+                        track.language?.uppercase(),
+                    ).joinToString(" · ")
                     TrackOptionRow(
                         label = track.label,
+                        meta = meta.ifBlank { null },
                         selected = track.isSelected,
                         onClick = { onSelectAudio(track) },
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            HorizontalDivider(color = PlayerDivider, modifier = Modifier.padding(vertical = 4.dp))
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("SUBTITLES", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9AA0A6))
-                FilledTonalButton(
-                    onClick = onLoadExternalSubtitle,
-                    shape = CircleShape,
-                ) {
+                FilledTonalButton(onClick = onLoadExternalSubtitle, shape = CircleShape) {
                     Icon(Icons.Outlined.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.size(6.dp))
                     Text("Load .srt / .vtt")
@@ -121,15 +256,109 @@ fun TracksBottomSheet(
 
             TrackOptionRow(
                 label = "Subtitles off",
+                meta = null,
                 selected = subtitlesDisabled || subtitleTracks.none { it.isSelected },
                 onClick = onDisableSubtitles,
             )
             subtitleTracks.forEach { track ->
                 TrackOptionRow(
                     label = track.label,
+                    meta = track.language?.uppercase(),
                     selected = !subtitlesDisabled && track.isSelected,
                     onClick = { onSelectSubtitle(track) },
                 )
+            }
+
+            HorizontalDivider(color = PlayerDivider, modifier = Modifier.padding(vertical = 4.dp))
+            Text("SUBTITLE SYNC & APPEARANCE", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9AA0A6))
+
+            // Delay (+/- offset)
+            Surface(shape = RoundedCornerShape(12.dp), color = PlayerCardBg, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Sync Delay", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Text(
+                            text = "${if (subtitleStyle.delayMs >= 0) "+" else ""}${subtitleStyle.delayMs} ms",
+                            style = TabularNumberStyle.copy(color = VlcAccent),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(-500L, -100L, 0L, 100L, 500L).forEach { delta ->
+                            FilterChip(
+                                selected = delta == 0L && subtitleStyle.delayMs == 0L,
+                                onClick = {
+                                    onUpdateSubtitleStyle {
+                                        val next = if (delta == 0L) 0L else (it.delayMs + delta).coerceIn(-10_000L, 10_000L)
+                                        it.copy(delayMs = next)
+                                    }
+                                },
+                                label = { Text(if (delta == 0L) "Reset" else "${if (delta > 0) "+" else ""}${delta}") },
+                            )
+                        }
+                    }
+                    if (!hasExternalSubtitle) {
+                        Text(
+                            "Negative sync offset applies to external .srt/.vtt files; embedded tracks support positive delay.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF9AA0A6),
+                        )
+                    }
+                }
+            }
+
+            // Font size & vertical position
+            Surface(shape = RoundedCornerShape(12.dp), color = PlayerCardBg, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Font Size", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Text("${subtitleStyle.fontSizeSp.roundToInt()} sp", style = TabularNumberStyle.copy(color = VlcAccent))
+                    }
+                    Slider(
+                        value = subtitleStyle.fontSizeSp,
+                        onValueChange = { s -> onUpdateSubtitleStyle { it.copy(fontSizeSp = s) } },
+                        valueRange = 12f..30f,
+                        colors = SliderDefaults.colors(thumbColor = VlcAccent, activeTrackColor = VlcAccent),
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Vertical Position", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Text("${subtitleStyle.bottomPaddingDp.roundToInt()} dp", style = TabularNumberStyle.copy(color = VlcAccent))
+                    }
+                    Slider(
+                        value = subtitleStyle.bottomPaddingDp,
+                        onValueChange = { p -> onUpdateSubtitleStyle { it.copy(bottomPaddingDp = p) } },
+                        valueRange = 8f..120f,
+                        colors = SliderDefaults.colors(thumbColor = VlcAccent, activeTrackColor = VlcAccent),
+                    )
+                    Text("Text & Background Color", style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA0A6))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0xFFFFFFFFL to "White", 0xFFFFEB3BL to "Yellow", 0xFFB0BEC5L to "Soft Grey").forEach { (col, lbl) ->
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(col))
+                                    .border(
+                                        width = if (subtitleStyle.textColorArgb == col) 2.5.dp else 1.dp,
+                                        color = if (subtitleStyle.textColorArgb == col) VlcAccent else Color(0xFF5F6368),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { onUpdateSubtitleStyle { it.copy(textColorArgb = col) } },
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        listOf(0x00000000L to "Clear", 0x80000000L to "Dim", 0xCC000000L to "Solid").forEach { (bgCol, lbl) ->
+                            FilterChip(
+                                selected = subtitleStyle.bgColorArgb == bgCol,
+                                onClick = { onUpdateSubtitleStyle { it.copy(bgColorArgb = bgCol) } },
+                                label = { Text(lbl) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = VlcAccent.copy(alpha = 0.2f),
+                                    selectedLabelColor = VlcAccent,
+                                ),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -138,11 +367,12 @@ fun TracksBottomSheet(
 @Composable
 private fun TrackOptionRow(
     label: String,
+    meta: String?,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (selected) VlcAccent.copy(alpha = 0.16f) else PlayerCardBg,
         modifier = Modifier
             .fillMaxWidth()
@@ -155,17 +385,19 @@ private fun TrackOptionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.ClosedCaption,
                     contentDescription = null,
                     tint = if (selected) VlcAccent else Color(0xFF9AA0A6),
                     modifier = Modifier.size(18.dp),
                 )
-                Text(label, color = if (selected) VlcAccent else Color.White, style = MaterialTheme.typography.bodyMedium)
+                Column {
+                    Text(label, color = if (selected) VlcAccent else Color.White, style = MaterialTheme.typography.bodyMedium)
+                    if (!meta.isNullOrBlank()) {
+                        Text(meta, color = Color(0xFF9AA0A6), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
             if (selected) {
                 Icon(Icons.Outlined.Check, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(18.dp))
@@ -176,188 +408,308 @@ private fun TrackOptionRow(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PlayerOptionsBottomSheet(
-    playbackSpeed: Float,
-    audioBoostPercent: Int,
-    repeatModeLabel: String,
-    abStartMs: Long?,
-    abEndMs: Long?,
-    sleepTimerMinutes: Int?,
-    mediaDetails: PlayerMediaDetails,
-    onSelectSpeed: (Float) -> Unit,
-    onChangeAudioBoost: (Int) -> Unit,
-    onCycleRepeatMode: () -> Unit,
-    onToggleAbPoint: () -> Unit,
-    onClearAbLoop: () -> Unit,
-    onSelectSleepTimer: (Int?) -> Unit,
+fun SleepTimerSheet(
+    activeRemainingMs: Long?,
+    onSelectMinutes: (Int?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val speeds = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
-    val sleepOptions = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
+    var customMinutes by remember { mutableStateOf("20") }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, shape = BottomSheetTopShape, containerColor = PlayerSheetBg, contentColor = Color.White) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Sleep Timer", style = MaterialTheme.typography.titleLarge, color = Color.White)
+            if (activeRemainingMs != null) {
+                Text("Remaining: ${Formatters.duration(activeRemainingMs)}", style = TabularNumberStyle.copy(color = VlcAccent))
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(null to "Off", 5 to "5m", 10 to "10m", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m").forEach { (m, label) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            onSelectMinutes(m)
+                            onDismiss()
+                        },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = customMinutes,
+                    onValueChange = { customMinutes = it.filter(Char::isDigit).take(3) },
+                    label = { Text("Custom min") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = {
+                        customMinutes.toIntOrNull()?.takeIf { it > 0 }?.let { onSelectMinutes(it) }
+                        onDismiss()
+                    },
+                    modifier = Modifier.height(48.dp),
+                ) { Text("Start") }
+            }
+        }
+    }
+}
 
-    ModalBottomSheet(
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun PlaybackSpeedSheet(
+    currentSpeed: Float,
+    onSelectSpeed: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, shape = BottomSheetTopShape, containerColor = PlayerSheetBg, contentColor = Color.White) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Playback Speed", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Text(String.format(java.util.Locale.US, "%.2fx", currentSpeed), style = TabularNumberStyle.copy(color = VlcAccent))
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f).forEach { spd ->
+                    FilterChip(
+                        selected = kotlin.math.abs(currentSpeed - spd) < 0.01f,
+                        onClick = { onSelectSpeed(spd) },
+                        label = { Text("${spd}x") },
+                    )
+                }
+            }
+            Slider(
+                value = currentSpeed,
+                onValueChange = { s -> onSelectSpeed((s * 20f).roundToInt() / 20f) },
+                valueRange = 0.25f..3.0f,
+                colors = SliderDefaults.colors(thumbColor = VlcAccent, activeTrackColor = VlcAccent),
+            )
+        }
+    }
+}
+
+@Composable
+fun JumpToTimeDialog(
+    durationMs: Long,
+    onJump: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var minutes by remember { mutableStateOf("0") }
+    var seconds by remember { mutableStateOf("0") }
+    AlertDialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = BottomSheetTopShape,
-        containerColor = PlayerSheetBg,
-        contentColor = Color.White,
-    ) {
+        title = { Text("Jump to Time") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (durationMs > 0L) {
+                    Text("Total: ${Formatters.duration(durationMs)}", style = TabularNumberStyle)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = minutes,
+                        onValueChange = { minutes = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Minutes") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = seconds,
+                        onValueChange = { seconds = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Seconds") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val target = ((minutes.toLongOrNull() ?: 0L) * 60L + (seconds.toLongOrNull() ?: 0L)) * 1000L
+                onJump(target)
+                onDismiss()
+            }) { Text("Jump") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VideoInfoSheet(
+    details: PlayerMediaDetails,
+    isProbing: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, shape = BottomSheetTopShape, containerColor = PlayerSheetBg, contentColor = Color.White) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
+                .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Speed selector
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Outlined.Speed, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(20.dp))
-                    Text("Playback Speed (${playbackSpeed}x)", style = TabularNumberStyle.copy(color = Color.White))
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    speeds.forEach { spd ->
-                        val active = playbackSpeed == spd
-                        FilterChip(
-                            selected = active,
-                            onClick = { onSelectSpeed(spd) },
-                            label = { Text("${spd}x") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = VlcAccent.copy(alpha = 0.24f),
-                                selectedLabelColor = VlcAccent,
-                                labelColor = Color.White,
-                            ),
-                        )
-                    }
-                }
-            }
-
-            // VLC Audio Boost (LoudnessEnhancer 100%..200%)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Outlined.VolumeUp, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(20.dp))
-                        Text("Audio Boost", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                    }
-                    Text(
-                        text = "$audioBoostPercent%",
-                        style = TabularNumberStyle.copy(color = if (audioBoostPercent > 100) VlcAccent else Color(0xFF9AA0A6)),
-                    )
-                }
-                Slider(
-                    value = audioBoostPercent.toFloat(),
-                    onValueChange = { onChangeAudioBoost(it.toInt()) },
-                    valueRange = 100f..200f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = VlcAccent,
-                        activeTrackColor = VlcAccent,
-                        inactiveTrackColor = Color(0xFF3A3A3D),
-                    ),
-                )
-            }
-
-            // A-B Repeat & Loop Mode
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = onCycleRepeatMode,
-                    shape = CircleShape,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Outlined.Repeat, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Loop: $repeatModeLabel", maxLines = 1)
-                }
-                FilledTonalButton(
-                    onClick = { if (abStartMs != null && abEndMs != null) onClearAbLoop() else onToggleAbPoint() },
-                    shape = CircleShape,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        text = when {
-                            abStartMs == null -> "A–B: Set A"
-                            abEndMs == null -> "A–B: Set B"
-                            else -> "A–B: Clear"
-                        },
-                        maxLines = 1,
-                    )
-                }
-            }
-            if (abStartMs != null) {
-                Text(
-                    text = "Loop range: ${Formatters.duration(abStartMs)} → ${if (abEndMs != null) Formatters.duration(abEndMs) else "…"}",
-                    style = TabularNumberStyle.copy(color = VlcAccent),
-                )
-            }
-
-            // Sleep timer
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Outlined.Bedtime, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(20.dp))
-                    Text("Sleep Timer", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    sleepOptions.forEach { (mins, lbl) ->
-                        FilterChip(
-                            selected = sleepTimerMinutes == mins,
-                            onClick = { onSelectSleepTimer(mins) },
-                            label = { Text(lbl) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = VlcAccent.copy(alpha = 0.24f),
-                                selectedLabelColor = VlcAccent,
-                                labelColor = Color.White,
-                            ),
-                        )
-                    }
-                }
-            }
-
-            // Real Media Codec / Stream Info
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = PlayerCardBg,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Outlined.Info, contentDescription = null, tint = VlcAccent, modifier = Modifier.size(16.dp))
-                        Text("Media Information", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                    }
-                    MetaRow("Video codec", mediaDetails.videoCodec, mono = true)
-                    MetaRow("Resolution", mediaDetails.resolution, mono = true)
-                    MetaRow("Frame rate", mediaDetails.frameRate, mono = true)
-                    MetaRow("Video bitrate", mediaDetails.videoBitrate, mono = true)
-                    MetaRow("Audio codec", mediaDetails.audioCodec, mono = true)
-                    MetaRow("Audio channels", mediaDetails.audioChannels, mono = true)
-                    MetaRow("Sample rate", mediaDetails.sampleRate, mono = true)
+            Text("Video Information", style = MaterialTheme.typography.titleLarge, color = Color.White)
+            Text(
+                if (isProbing) "Inspecting with FFprobe…" else "Source: ${details.source}",
+                style = MaterialTheme.typography.labelSmall,
+                color = VlcAccent,
+            )
+            Surface(shape = RoundedCornerShape(12.dp), color = PlayerCardBg, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MetaRow("File name", details.fileName)
+                    MetaRow("Size", details.fileSize, mono = true)
+                    MetaRow("Container", details.container)
+                    MetaRow("Duration", details.duration, mono = true)
+                    MetaRow("Resolution", details.resolution, mono = true)
+                    MetaRow("Frame rate", details.frameRate, mono = true)
+                    MetaRow("Video codec", details.videoCodec, mono = true)
+                    MetaRow("Video bitrate", details.videoBitrate, mono = true)
+                    MetaRow("Audio codec", details.audioCodec, mono = true)
+                    MetaRow("Audio bitrate", details.audioBitrate, mono = true)
+                    MetaRow("Channels", details.audioChannels, mono = true)
+                    MetaRow("Sample rate", details.sampleRate, mono = true)
+                    MetaRow("Subtitles", details.subtitleCount.toString(), mono = true)
+                    MetaRow("Path", details.filePath, mono = true)
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BookmarksBottomSheet(
+    bookmarks: List<MediaBookmarkEntity>,
+    currentPosMs: Long,
+    onAddBookmark: (String) -> Unit,
+    onRenameBookmark: (Long, String) -> Unit,
+    onDeleteBookmark: (Long) -> Unit,
+    onJumpToBookmark: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var labelDraft by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<MediaBookmarkEntity?>(null) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, shape = BottomSheetTopShape, containerColor = PlayerSheetBg, contentColor = Color.White) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Bookmarks", style = MaterialTheme.typography.titleLarge, color = Color.White)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = labelDraft,
+                    onValueChange = { labelDraft = it },
+                    label = { Text("Label at ${Formatters.duration(currentPosMs)}") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = {
+                        onAddBookmark(labelDraft.ifBlank { "At ${Formatters.duration(currentPosMs)}" })
+                        labelDraft = ""
+                    },
+                    modifier = Modifier.height(48.dp).testTag("bookmark_add_button"),
+                ) {
+                    Icon(Icons.Outlined.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+            }
+            if (bookmarks.isEmpty()) {
+                Text("No bookmarks saved for this video yet.", style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA0A6))
+            } else {
+                bookmarks.forEach { bm ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PlayerCardBg,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            onJumpToBookmark(bm.positionMs)
+                            onDismiss()
+                        },
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(bm.label, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                Text(Formatters.duration(bm.positionMs), style = TabularNumberStyle.copy(color = VlcAccent))
+                            }
+                            IconButton(onClick = {
+                                labelDraft = bm.label
+                                renameTarget = bm
+                            }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Rename bookmark", tint = Color(0xFFD0D4DA))
+                            }
+                            IconButton(onClick = { onDeleteBookmark(bm.id) }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete bookmark", tint = Color(0xFFE57373))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val target = renameTarget
+    if (target != null) {
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename Bookmark") },
+            text = {
+                OutlinedTextField(value = labelDraft, onValueChange = { labelDraft = it }, label = { Text("Label") }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRenameBookmark(target.id, labelDraft)
+                    renameTarget = null
+                    labelDraft = ""
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+fun SavePlaylistDialog(
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save Playlist") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Playlist name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(name.ifBlank { "My Playlist" })
+                onDismiss()
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+fun VideoPlayerTipsDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Video Player Tips") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("• Double-tap left or right edge to skip backward or forward.")
+                Text("• Swipe vertically on the left side for brightness, right side for volume.")
+                Text("• Swipe horizontally anywhere to scrub with live time preview.")
+                Text("• Pinch with two fingers to zoom smoothly on the video canvas.")
+                Text("• Tap \"Play as Audio\" in the menu to continue in the background with lock-screen controls.")
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Got it") } },
+    )
 }
