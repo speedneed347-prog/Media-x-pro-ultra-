@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -58,9 +60,11 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -100,6 +104,7 @@ import com.example.core.extractor.DownloadTaskStatus
 import com.example.core.extractor.ExtractedMedia
 import com.example.core.extractor.ExtractionState
 import com.example.core.extractor.MediaFormatOption
+import com.example.core.extractor.PlaylistTrackItem
 import com.example.core.extractor.StreamKind
 import com.example.data.local.DownloadedMediaEntity
 import com.example.data.model.HealthStatus
@@ -148,6 +153,7 @@ fun ExtractScreen(
     onRunHttp403Recovery: () -> Unit,
     onDismissHttpDiagnostic: () -> Unit,
     onReportCopied: () -> Unit,
+    onDownloadPlaylistAudio: (ExtractedMedia, List<PlaylistTrackItem>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -160,6 +166,9 @@ fun ExtractScreen(
         uiState.summary.autoRepairableCount + manualIssueCount
     }
     var pendingDeleteItem by remember { mutableStateOf<DownloadedMediaEntity?>(null) }
+    var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val currentSuccessUrl = (uiState.extractionState as? ExtractionState.Success)?.media?.sourceUrl
+    var formatFilter by remember(currentSuccessUrl) { mutableStateOf(FormatListFilter.ALL) }
 
     val localMediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -173,10 +182,12 @@ fun ExtractScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ ->
         // Always proceed with download even if notification permission is denied.
-        onDownloadSelected()
+        val action = pendingDownloadAction
+        pendingDownloadAction = null
+        action?.invoke()
     }
 
-    val startDownloadWithOptionalNotifPrompt: () -> Unit = {
+    val runWithOptionalNotifPrompt: (() -> Unit) -> Unit = { action ->
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val prefs = context.getSharedPreferences("mediax_prefs", Context.MODE_PRIVATE)
             val alreadyGranted = ContextCompat.checkSelfPermission(
@@ -186,12 +197,13 @@ fun ExtractScreen(
             val alreadyAsked = prefs.getBoolean("notif_permission_asked", false)
             if (!alreadyGranted && !alreadyAsked) {
                 prefs.edit().putBoolean("notif_permission_asked", true).apply()
+                pendingDownloadAction = action
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
-                onDownloadSelected()
+                action()
             }
         } else {
-            onDownloadSelected()
+            action()
         }
     }
 
@@ -438,6 +450,46 @@ fun ExtractScreen(
                                     Text("Open File")
                                 }
                             }
+
+                            AnimatedVisibility(visible = uiState.playlistAudioSettings.enabled) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clickable(onClick = onOpenRepairCenter)
+                                        .testTag("playlist_mode_active_pill"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.LibraryMusic,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = "Playlist Audio ON • ${uiState.playlistAudioSettings.shortSummary()}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = "Settings",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -657,27 +709,136 @@ fun ExtractScreen(
                             }
                         }
 
-                        if (media.formats.isNotEmpty()) {
+                        if (media.hasPlaylistParam && !uiState.playlistAudioSettings.enabled) {
                             item {
-                                SettingsSectionLabel("Select Resolution")
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("playlist_enable_hint_card"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.LibraryMusic,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Playlist link detected",
+                                                style = MaterialTheme.typography.titleSmall,
+                                            )
+                                            Text(
+                                                text = "Enable YouTube Playlist Audio in Settings to download every track in this playlist as audio.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = onOpenRepairCenter,
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("playlist_hint_open_settings"),
+                                        ) {
+                                            Text("Settings")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.playlistAudioSettings.enabled && media.playlistEntries.isNotEmpty()) {
+                            item {
+                                SettingsSectionLabel("Playlist Audio (${media.playlistEntries.size} tracks)")
+                                val isBatchBusy = uiState.activeDownload?.status == DownloadTaskStatus.DOWNLOADING ||
+                                    uiState.activeDownload?.status == DownloadTaskStatus.TRANSCODING ||
+                                    uiState.activeDownload?.status == DownloadTaskStatus.SAVING
+                                PlaylistAudioBatchCard(
+                                    media = media,
+                                    settingsSummary = uiState.playlistAudioSettings.shortSummary(),
+                                    isDownloadBusy = isBatchBusy,
+                                    onOpenSettings = onOpenRepairCenter,
+                                    onDownloadTracks = { selectedTracks ->
+                                        runWithOptionalNotifPrompt {
+                                            onDownloadPlaylistAudio(media, selectedTracks)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        if (media.formats.isNotEmpty()) {
+                            val videoCount = media.formats.count { !it.isAudioOnly }
+                            val audioCount = media.formats.count { it.isAudioOnly }
+                            val visibleFormats = when (formatFilter) {
+                                FormatListFilter.ALL -> media.formats
+                                FormatListFilter.VIDEO -> media.formats.filter { !it.isAudioOnly }
+                                FormatListFilter.AUDIO -> media.formats.filter { it.isAudioOnly }
+                            }
+
+                            item {
+                                SettingsSectionLabel("Select Resolution (${media.formats.size})")
+                            }
+                            if (videoCount > 0 && audioCount > 0) {
+                                item {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val filters = listOf(
+                                            FormatListFilter.ALL to "All (${media.formats.size})",
+                                            FormatListFilter.VIDEO to "Video ($videoCount)",
+                                            FormatListFilter.AUDIO to "Audio ($audioCount)",
+                                        )
+                                        filters.forEach { (filter, label) ->
+                                            FilterChip(
+                                                selected = formatFilter == filter,
+                                                onClick = {
+                                                    formatFilter = filter
+                                                    val filtered = when (filter) {
+                                                        FormatListFilter.ALL -> media.formats
+                                                        FormatListFilter.VIDEO -> media.formats.filter { !it.isAudioOnly }
+                                                        FormatListFilter.AUDIO -> media.formats.filter { it.isAudioOnly }
+                                                    }
+                                                    val currentValid = filtered.any { it.id == uiState.selectedFormatId }
+                                                    if (!currentValid && filtered.isNotEmpty()) {
+                                                        onSelectFormat(filtered.first().id)
+                                                    }
+                                                },
+                                                label = { Text(label) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("format_filter_${filter.name.lowercase()}"),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             item {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    media.formats.forEachIndexed { idx, format ->
+                                    visibleFormats.forEachIndexed { idx, format ->
                                         val isSelected = format.id == uiState.selectedFormatId ||
                                             (uiState.selectedFormatId == null && idx == 0)
                                         ResolutionGroupRow(
                                             format = format,
                                             selected = isSelected,
                                             index = idx,
-                                            count = media.formats.size,
+                                            count = visibleFormats.size,
                                             onSelect = { onSelectFormat(format.id) },
                                         )
                                     }
                                 }
                             }
                             item {
-                                val chosen = media.formats.firstOrNull { it.id == uiState.selectedFormatId } ?: media.formats.first()
+                                val chosen = visibleFormats.firstOrNull { it.id == uiState.selectedFormatId }
+                                    ?: visibleFormats.firstOrNull()
+                                    ?: media.formats.first()
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -685,7 +846,7 @@ fun ExtractScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Button(
-                                        onClick = startDownloadWithOptionalNotifPrompt,
+                                        onClick = { runWithOptionalNotifPrompt(onDownloadSelected) },
                                         enabled = uiState.activeDownload?.status != DownloadTaskStatus.DOWNLOADING &&
                                             uiState.activeDownload?.status != DownloadTaskStatus.TRANSCODING &&
                                             uiState.activeDownload?.status != DownloadTaskStatus.SAVING,
@@ -929,6 +1090,12 @@ private fun ResolutionGroupRow(
                 val info = buildList {
                     add(format.resolution)
                     add(format.container)
+                    if (format.frameRate != null && format.frameRate > 30.0) {
+                        add("${format.frameRate.toInt()}fps")
+                    }
+                    if (format.isAudioOnly && format.bitrateBps != null && format.bitrateBps > 0L) {
+                        add("${format.bitrateBps / 1000L} kbps")
+                    }
                     if (!format.sourceTag.isNullOrBlank()) add(format.sourceTag)
                 }.joinToString(" • ")
                 Text(
@@ -1003,6 +1170,22 @@ private fun ActiveDownloadTile(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (download.batchTotalCount > 0) {
+                        val stats = buildList {
+                            add("Track ${download.batchCurrentIndex}/${download.batchTotalCount}")
+                            add("${download.batchCompletedCount} saved")
+                            if (download.batchSkippedCount > 0) add("${download.batchSkippedCount} skipped")
+                            if (download.batchFailedCount > 0) add("${download.batchFailedCount} failed")
+                        }.joinToString(" • ")
+                        Text(
+                            text = stats,
+                            style = TabularNumberStyle.copy(
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                            ),
+                            modifier = Modifier.testTag("download_batch_summary"),
+                        )
+                    }
                 }
                 if (running) {
                     IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
@@ -1178,8 +1361,13 @@ private fun DownloadedItemTile(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.size(52.dp),
                     ) {
+                        val isAudioFile = item.container.lowercase() in setOf("mp3", "m4a", "opus", "flac", "aac", "ogg", "wav")
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.Movie, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(
+                                imageVector = if (isAudioFile) Icons.Outlined.AudioFile else Icons.Outlined.Movie,
+                                contentDescription = null,
+                                tint = if (isAudioFile) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -1247,3 +1435,200 @@ private fun DownloadedItemTile(
         }
     }
 }
+
+private enum class FormatListFilter {
+    ALL,
+    VIDEO,
+    AUDIO,
+}
+
+@Composable
+private fun PlaylistAudioBatchCard(
+    media: ExtractedMedia,
+    settingsSummary: String,
+    isDownloadBusy: Boolean,
+    onOpenSettings: () -> Unit,
+    onDownloadTracks: (List<PlaylistTrackItem>) -> Unit,
+) {
+    val entries = media.playlistEntries
+    var selectedIds by remember(media.sourceUrl, entries.size) {
+        mutableStateOf(entries.map { it.url }.toSet())
+    }
+    var showAllTracks by remember(media.sourceUrl) { mutableStateOf(entries.size <= 12) }
+
+    val selectedTracks = entries.filter { selectedIds.contains(it.url) }
+    val allSelected = entries.isNotEmpty() && selectedIds.size == entries.size
+    val displayedEntries = if (showAllTracks) entries else entries.take(12)
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("playlist_batch_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.LibraryMusic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = media.playlistTitle?.takeIf { it.isNotBlank() } ?: media.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = settingsSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("playlist_card_settings_button"),
+                ) {
+                    Text("Settings")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${selectedTracks.size} of ${entries.size} selected",
+                    style = TabularNumberStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                )
+                TextButton(
+                    onClick = {
+                        selectedIds = if (allSelected) emptySet() else entries.map { it.url }.toSet()
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("playlist_toggle_select_all"),
+                ) {
+                    Text(if (allSelected) "Clear" else "Select all")
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                displayedEntries.forEachIndexed { idx, track ->
+                    val checked = selectedIds.contains(track.url)
+                    Surface(
+                        shape = segmentedGroupShape(idx, displayedEntries.size),
+                        color = if (checked) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable {
+                                selectedIds = if (checked) selectedIds - track.url else selectedIds + track.url
+                            }
+                            .testTag("playlist_track_${track.index}"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedIds = if (isChecked) selectedIds + track.url else selectedIds - track.url
+                                },
+                            )
+                            Text(
+                                text = "${track.index}.",
+                                style = TabularNumberStyle.copy(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                modifier = Modifier.width(28.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val meta = buildList {
+                                    if (!track.uploader.isNullOrBlank()) add(track.uploader)
+                                    if (track.durationMs != null && track.durationMs > 0L) {
+                                        add(Formatters.duration(track.durationMs))
+                                    }
+                                }.joinToString(" • ")
+                                if (meta.isNotBlank()) {
+                                    Text(
+                                        text = meta,
+                                        style = TabularNumberStyle.copy(
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (entries.size > 12) {
+                TextButton(
+                    onClick = { showAllTracks = !showAllTracks },
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("playlist_toggle_show_all_tracks"),
+                ) {
+                    Text(if (showAllTracks) "Show fewer tracks" else "Show all ${entries.size} tracks")
+                }
+            }
+
+            Button(
+                onClick = { onDownloadTracks(selectedTracks) },
+                enabled = !isDownloadBusy && selectedTracks.isNotEmpty(),
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("download_playlist_audio_button"),
+            ) {
+                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Download All Audio (${selectedTracks.size})",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+

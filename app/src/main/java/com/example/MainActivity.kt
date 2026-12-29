@@ -376,6 +376,7 @@ private fun MediaXRoot(
                             onDismissSetupProgress = viewModel::dismissSetupProgress,
                             onInstallOptionalEngine = viewModel::installOptionalEngine,
                             onOpenDeviceValidation = viewModel::openDeviceValidation,
+                            onUpdatePlaylistAudioSettings = viewModel::updatePlaylistAudioSettings,
                         )
 
                         else -> ExtractScreen(
@@ -397,6 +398,7 @@ private fun MediaXRoot(
                             onRunHttp403Recovery = viewModel::runHttp403SelfRepair,
                             onDismissHttpDiagnostic = viewModel::clearHttpDiagnostic,
                             onReportCopied = viewModel::notifyReportCopied,
+                            onDownloadPlaylistAudio = viewModel::startPlaylistAudioDownload,
                         )
                     }
                 }

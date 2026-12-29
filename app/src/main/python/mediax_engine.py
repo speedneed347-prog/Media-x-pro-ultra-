@@ -115,6 +115,7 @@ def _cleanup_partial_files(output_dir, safe_title, extra_paths=None):
                     p.endswith(".part")
                     or p.endswith(".ytdl")
                     or p.endswith(".temp")
+                    or p.endswith(".webp")
                     or ".temp." in os.path.basename(p).lower()
                     or re.search(r"\.f\d+\.(mp4|webm|m4a|mkv|mov|ogg|opus)$", p, re.IGNORECASE)
                 ):
@@ -133,6 +134,10 @@ def _cleanup_partial_files(output_dir, safe_title, extra_paths=None):
                 lower.endswith(".part")
                 or lower.endswith(".ytdl")
                 or lower.endswith(".temp")
+                or lower.endswith(".webp")
+                or lower.endswith(".jpg")
+                or lower.endswith(".jpeg")
+                or lower.endswith(".png")
                 or ".part-frag" in lower
                 or ".temp." in lower
                 or re.search(r"\.f\d+\.(mp4|webm|m4a|mkv|mov|ogg|opus)$", lower)
@@ -601,6 +606,59 @@ def _is_youtube_url(url):
     )
 
 
+def _is_youtube_playlist_url(url):
+    if not _is_youtube_url(url):
+        return False
+    try:
+        from urllib.parse import urlparse, parse_qs
+        parsed = urlparse(url or "")
+        path = (parsed.path or "").lower()
+        qs = parse_qs(parsed.query or "")
+        list_vals = qs.get("list") or []
+        return path.startswith("/playlist") or bool(list_vals and list_vals[0].strip())
+    except Exception:
+        lower = (url or "").lower()
+        return "/playlist" in lower or "list=" in lower
+
+
+def _is_pure_youtube_playlist_url(url):
+    if not _is_youtube_url(url):
+        return False
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(url or "")
+        return (parsed.path or "").lower().startswith("/playlist")
+    except Exception:
+        return "/playlist" in (url or "").lower()
+
+
+def _short_codec_name(codec):
+    c = (codec or "").lower()
+    if not c or c == "none":
+        return ""
+    if c.startswith("av01"):
+        return "AV1"
+    if c.startswith("vp09") or c.startswith("vp9"):
+        return "VP9"
+    if c.startswith("vp8"):
+        return "VP8"
+    if c.startswith("avc1") or c.startswith("h264"):
+        return "H.264"
+    if c.startswith("hev1") or c.startswith("hvc1") or c.startswith("h265"):
+        return "HEVC"
+    if c.startswith("mp4a"):
+        return "AAC"
+    if c.startswith("opus"):
+        return "Opus"
+    if c.startswith("vorbis"):
+        return "Vorbis"
+    if c.startswith("flac"):
+        return "FLAC"
+    if c.startswith("mp3"):
+        return "MP3"
+    return c.split(".")[0].upper()[:8]
+
+
 def _base_ytdlp_opts(
     ffmpeg_path=None,
     quickjs_path=None,
@@ -639,9 +697,12 @@ def _build_format_label(fmt):
     acodec = fmt.get("acodec") or "none"
     ext = (fmt.get("ext") or "mp4").upper()
     if vcodec == "none" and acodec != "none":
-        abr = int(fmt.get("abr") or 0)
-        return f"Audio Only ({ext}{f' {abr}k' if abr > 0 else ''})"
+        abr = int(round(float(fmt.get("abr") or fmt.get("tbr") or 0)))
+        ac_label = _short_codec_name(acodec)
+        parts = [p for p in [ext, ac_label if ac_label != ext else "", f"{abr}k" if abr > 0 else ""] if p]
+        return f"Audio Only ({' '.join(parts)})"
     tier = (
+        "8K UHD" if height >= 4320 else
         "4K UHD" if height >= 2160 else
         "1440p QHD" if height >= 1440 else
         "1080p Full HD" if height >= 1080 else
@@ -651,8 +712,10 @@ def _build_format_label(fmt):
         fmt.get("format_note") or "Original"
     )
     fps_suffix = f" {int(round(fps))}fps" if fps and fps > 35 else ""
+    v_label = _short_codec_name(vcodec)
+    codec_part = f" {v_label}" if v_label else ""
     merged = " + Audio" if (vcodec != "none" and acodec == "none") else ""
-    return f"{tier}{fps_suffix} ({ext}{merged})"
+    return f"{tier}{fps_suffix} ({ext}{codec_part}{merged})"
 
 
 def _has_playable_formats(info):
@@ -674,6 +737,74 @@ def _has_playable_formats(info):
     )
 
 
+def _extract_playlist_entries(
+    yt_dlp,
+    url,
+    ffmpeg_path=None,
+    quickjs_path=None,
+    cookies_file=None,
+    ld_library_path=None,
+    cache_dir=None,
+    playlist_max_items=0,
+):
+    opts = _base_ytdlp_opts(
+        ffmpeg_path=ffmpeg_path,
+        quickjs_path=quickjs_path,
+        cookies_file=cookies_file,
+        ld_library_path=ld_library_path,
+        cache_dir=cache_dir,
+        include_js_runtime=False,
+    )
+    opts["skip_download"] = True
+    opts["extract_flat"] = "in_playlist"
+    opts["noplaylist"] = False
+    opts["lazy_playlist"] = False
+    opts["ignoreerrors"] = True
+    opts["socket_timeout"] = 10
+    opts["retries"] = 1
+    opts["extractor_retries"] = 1
+    opts["fragment_retries"] = 0
+    if playlist_max_items and int(playlist_max_items) > 0:
+        opts["playlist_items"] = f"1-{int(playlist_max_items)}"
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if not info:
+        return None, []
+    raw_entries = [e for e in (info.get("entries") or []) if e]
+    entries = []
+    for idx, entry in enumerate(raw_entries, start=1):
+        title = (entry.get("title") or "").strip()
+        if title in ("[Deleted video]", "[Private video]"):
+            continue
+        vid = str(entry.get("id") or "")
+        entry_url = (entry.get("url") or "").strip()
+        if not entry_url:
+            if vid:
+                entry_url = f"https://www.youtube.com/watch?v={vid}"
+            else:
+                continue
+        elif not entry_url.startswith("http"):
+            if vid:
+                entry_url = f"https://www.youtube.com/watch?v={vid}"
+            else:
+                entry_url = f"https://www.youtube.com/watch?v={entry_url}"
+        thumbs = entry.get("thumbnails") or []
+        thumb_url = entry.get("thumbnail")
+        if not thumb_url and thumbs:
+            thumb_url = thumbs[-1].get("url")
+        dur_sec = entry.get("duration")
+        entries.append({
+            "index": idx,
+            "id": vid or str(idx),
+            "title": title or f"Track {idx}",
+            "url": entry_url,
+            "duration_ms": int(float(dur_sec) * 1000) if dur_sec else None,
+            "uploader": entry.get("uploader") or entry.get("channel") or "",
+            "thumbnail_url": thumb_url,
+        })
+    return info, entries
+
+
 def extract_media(
     url,
     ffmpeg_path=None,
@@ -681,11 +812,13 @@ def extract_media(
     cookies_file=None,
     ld_library_path=None,
     cache_dir=None,
+    playlist_audio_enabled=False,
+    playlist_max_items=0,
 ):
     """
-    Runs real yt-dlp extraction (metadata + all available formats from 144p to 4K + audio).
-    Uses fast single-item options, disk player.js caching, and a YouTube android_vr fast-path
-    (avoiding slow cold QuickJS evaluation when possible) with automatic full QuickJS fallback.
+    Runs real yt-dlp extraction returning ALL available video resolutions (144p to 8K)
+    and ALL distinct audio formats. When playlist_audio_enabled=True and a YouTube playlist
+    URL is supplied, also runs a fast flat playlist scan returning every track entry.
     """
     try:
         import yt_dlp
@@ -701,6 +834,59 @@ def extract_media(
 
     engine_ver = str(yt_dlp.version.__version__)
     is_yt = _is_youtube_url(url)
+    has_playlist_param = _is_youtube_playlist_url(url)
+    is_pure_playlist = _is_pure_youtube_playlist_url(url)
+
+    playlist_info = None
+    playlist_entries = []
+    if playlist_audio_enabled and has_playlist_param:
+        try:
+            playlist_info, playlist_entries = _extract_playlist_entries(
+                yt_dlp=yt_dlp,
+                url=url,
+                ffmpeg_path=ffmpeg_path,
+                quickjs_path=quickjs_path,
+                cookies_file=cookies_file,
+                ld_library_path=ld_library_path,
+                cache_dir=cache_dir,
+                playlist_max_items=playlist_max_items,
+            )
+        except Exception as exc:
+            if is_pure_playlist:
+                msg = str(exc)
+                return json.dumps({
+                    "ok": False,
+                    "stage": "Playlist Extraction",
+                    "extractor": "yt_dlp",
+                    "engine_version": engine_ver,
+                    "http_status": _extract_http_status(msg),
+                    "error": msg[:600],
+                })
+            playlist_info = None
+            playlist_entries = []
+
+        if is_pure_playlist and playlist_entries:
+            first_entry = playlist_entries[0]
+            playlist_title = (playlist_info.get("title") if playlist_info else None) or "YouTube Playlist"
+            return json.dumps({
+                "ok": True,
+                "source_url": url,
+                "title": playlist_title,
+                "site_name": (playlist_info.get("extractor_key") if playlist_info else None) or "YouTube Playlist",
+                "extractor": (playlist_info.get("extractor") if playlist_info else None) or "youtube:tab",
+                "engine_version": engine_ver,
+                "description": f"{len(playlist_entries)} audio tracks ready to download.",
+                "thumbnail_url": first_entry.get("thumbnail_url"),
+                "duration_ms": None,
+                "uploader": (playlist_info.get("uploader") or playlist_info.get("channel") or "") if playlist_info else "",
+                "is_playlist": True,
+                "playlist_count": len(playlist_entries),
+                "playlist_title": playlist_title,
+                "playlist_entries": playlist_entries,
+                "has_playlist_param": True,
+                "subtitles": [],
+                "formats": [],
+            })
 
     def _run_extract_attempt(fast_yt=False):
         opts = _base_ytdlp_opts(
@@ -764,12 +950,14 @@ def extract_media(
                 "error": "yt-dlp returned empty metadata for this URL.",
             })
 
-        is_playlist = info.get("_type") == "playlist" and bool(info.get("entries"))
-        playlist_count = 0
+        is_playlist = (info.get("_type") == "playlist" and bool(info.get("entries"))) or bool(playlist_entries)
+        playlist_count = len(playlist_entries)
+        playlist_title = (playlist_info.get("title") if playlist_info else None)
         target = info
-        if is_playlist:
+        if info.get("_type") == "playlist" and info.get("entries"):
             entries = [e for e in info.get("entries", []) if e]
-            playlist_count = len(entries)
+            if not playlist_count:
+                playlist_count = len(entries)
             if not entries:
                 return json.dumps({
                     "ok": False,
@@ -780,11 +968,13 @@ def extract_media(
                     "error": "Playlist contains no accessible entries.",
                 })
             target = entries[0]
+            if not playlist_title:
+                playlist_title = info.get("title")
 
         raw_formats = target.get("formats") or []
         has_ffmpeg = bool(ffmpeg_path and os.path.exists(ffmpeg_path))
         formatted = []
-        seen_heights = set()
+        seen_video_keys = set()
 
         video_only_or_muxed = [
             f for f in raw_formats
@@ -792,26 +982,30 @@ def extract_media(
         ]
         video_only_or_muxed.sort(
             key=lambda f: (
-                f.get("height") or 0,
+                int(f.get("height") or 0),
+                int(round(float(f.get("fps") or 0))),
                 1 if (f.get("acodec") and f.get("acodec") != "none") else 0,
-                f.get("tbr") or 0,
+                float(f.get("tbr") or 0),
             ),
             reverse=True,
         )
 
+        # Preserve EVERY distinct resolution, FPS, container, and codec without arbitrary caps.
         for f in video_only_or_muxed:
             h = int(f.get("height") or 0)
             w = int(f.get("width") or 0)
-            key = (h, f.get("ext") or "mp4", bool(f.get("acodec") and f.get("acodec") != "none"))
-            if h > 0 and (h in seen_heights and len([x for x in formatted if x["height_px"] == h]) >= 2):
+            fps_val = float(f["fps"]) if f.get("fps") else None
+            fps_key = int(round(fps_val)) if fps_val else 0
+            ext_key = (f.get("ext") or "mp4").lower()
+            vcodec_short = _short_codec_name(f.get("vcodec"))
+            has_audio = bool(f.get("acodec") and f.get("acodec") != "none")
+            needs_merge = (not has_audio) and has_ffmpeg
+            dedup_key = (h, w, fps_key, ext_key, vcodec_short, has_audio, needs_merge)
+            if dedup_key in seen_video_keys:
                 continue
-            if key in seen_heights:
-                continue
-            seen_heights.add(h)
-            seen_heights.add(key)
+            seen_video_keys.add(dedup_key)
 
             fid = str(f.get("format_id") or "")
-            needs_merge = (not f.get("acodec") or f.get("acodec") == "none") and has_ffmpeg
             selector = f"{fid}+bestaudio/best" if needs_merge else fid
             size_bytes = f.get("filesize") or f.get("filesize_approx")
             tbr = f.get("tbr")
@@ -829,7 +1023,7 @@ def extract_media(
                 "codecs": f"{f.get('vcodec') or ''}/{f.get('acodec') or 'none'}",
                 "bitrate_bps": int(float(tbr) * 1000.0) if tbr else None,
                 "estimated_size_bytes": int(size_bytes) if size_bytes else None,
-                "frame_rate": float(f["fps"]) if f.get("fps") else None,
+                "frame_rate": fps_val,
                 "is_audio_only": False,
                 "download_url": f.get("url") or url,
                 "protocol": f.get("protocol") or "https",
@@ -843,19 +1037,30 @@ def extract_media(
             and f.get("acodec") and f.get("acodec") != "none"
             and f.get("url")
         ]
-        audio_formats.sort(key=lambda f: f.get("abr") or f.get("tbr") or 0, reverse=True)
-        if audio_formats:
-            af = audio_formats[0]
+        audio_formats.sort(key=lambda f: float(f.get("abr") or f.get("tbr") or 0), reverse=True)
+        seen_audio_keys = set()
+        for af in audio_formats:
+            abr_val = float(af.get("abr") or af.get("tbr") or 0)
+            abr_bucket = int(round(abr_val / 16.0)) * 16
+            a_ext = (af.get("ext") or "m4a").lower()
+            a_codec = _short_codec_name(af.get("acodec"))
+            akey = (a_ext, a_codec, abr_bucket)
+            if akey in seen_audio_keys:
+                continue
+            seen_audio_keys.add(akey)
             asize = af.get("filesize") or af.get("filesize_approx")
+            duration_sec = target.get("duration")
+            if not asize and abr_val > 0 and duration_sec:
+                asize = int((abr_val * 1000.0 / 8.0) * float(duration_sec))
             formatted.append({
                 "id": str(af.get("format_id") or "bestaudio"),
                 "label": _build_format_label(af),
-                "resolution": "Audio Only",
+                "resolution": f"{int(round(abr_val))} kbps" if abr_val > 0 else "Audio Only",
                 "height_px": -1,
                 "width_px": 0,
                 "container": (af.get("ext") or "m4a").upper(),
                 "codecs": str(af.get("acodec") or "audio"),
-                "bitrate_bps": int(float(af.get("abr") or 128) * 1000.0),
+                "bitrate_bps": int((abr_val if abr_val > 0 else 128) * 1000.0),
                 "estimated_size_bytes": int(asize) if asize else None,
                 "frame_rate": None,
                 "is_audio_only": True,
@@ -881,6 +1086,9 @@ def extract_media(
             "uploader": target.get("uploader") or target.get("channel") or "",
             "is_playlist": is_playlist,
             "playlist_count": playlist_count,
+            "playlist_title": playlist_title,
+            "playlist_entries": playlist_entries,
+            "has_playlist_param": has_playlist_param,
             "subtitles": subs,
             "formats": formatted,
         })
@@ -912,9 +1120,14 @@ def download_media(
     progress_callback=None,
     ld_library_path=None,
     cache_dir=None,
+    audio_format=None,
+    audio_quality_kbps=0,
+    embed_thumbnail=False,
+    embed_metadata=False,
 ):
     """
     Executes a real yt-dlp download with resume support, FFmpeg audio+video merging,
+    optional audio extraction/conversion (mp3/m4a/opus/flac/best) with metadata & cover art,
     immediate subprocess cancellation, partial-file cleanup, and live progress callbacks.
     """
     if not _DOWNLOAD_LOCK.acquire(blocking=False):
@@ -957,6 +1170,15 @@ def download_media(
         def _pp_hook(d):
             if _CANCEL_EVENT.is_set():
                 raise _DownloadCancelled("Download cancelled during post-processing")
+            if d.get("status") == "finished":
+                info_dict = d.get("info_dict") or {}
+                fp = info_dict.get("filepath") or d.get("filename")
+                if fp:
+                    saved_paths.append(fp)
+
+        has_ffmpeg = bool(ffmpeg_path and os.path.exists(ffmpeg_path))
+        norm_audio_fmt = (audio_format or "").strip().lower()
+        is_audio_extract = bool(norm_audio_fmt)
 
         opts = _base_ytdlp_opts(
             ffmpeg_path,
@@ -965,12 +1187,34 @@ def download_media(
             ld_library_path,
             cache_dir=cache_dir,
         )
-        opts["format"] = format_selector or "bestvideo+bestaudio/best"
+        opts["format"] = format_selector or ("bestaudio/best" if is_audio_extract else "bestvideo+bestaudio/best")
         opts["outtmpl"] = os.path.join(output_dir, f"{safe_title}_%(id)s.%(ext)s")
         opts["progress_hooks"] = [_hook]
         opts["postprocessor_hooks"] = [_pp_hook]
         opts["noplaylist"] = True
-        if ffmpeg_path and os.path.exists(ffmpeg_path) and "+" in (format_selector or ""):
+
+        if is_audio_extract:
+            postprocessors = []
+            if has_ffmpeg and norm_audio_fmt != "best":
+                postprocessors.append({
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": norm_audio_fmt,
+                    "preferredquality": str(int(audio_quality_kbps)) if audio_quality_kbps and int(audio_quality_kbps) > 0 else "0",
+                })
+            if has_ffmpeg and embed_metadata:
+                postprocessors.append({
+                    "key": "FFmpegMetadata",
+                    "add_metadata": True,
+                })
+            if has_ffmpeg and embed_thumbnail and norm_audio_fmt in ("mp3", "m4a", "opus", "flac"):
+                opts["writethumbnail"] = True
+                postprocessors.append({
+                    "key": "EmbedThumbnail",
+                    "already_have_thumbnail": False,
+                })
+            if postprocessors:
+                opts["postprocessors"] = postprocessors
+        elif has_ffmpeg and "+" in (format_selector or ""):
             opts["merge_output_format"] = "mp4"
 
         with _TrackedPopenScope():
@@ -982,8 +1226,16 @@ def download_media(
                 requested = info.get("requested_downloads") or []
                 if requested and requested[0].get("filepath"):
                     final_path = requested[0]["filepath"]
-                if not final_path and saved_paths:
-                    final_path = saved_paths[-1]
+                if (not final_path or not os.path.exists(final_path)) and saved_paths:
+                    for candidate in reversed(saved_paths):
+                        if candidate and os.path.exists(candidate) and not candidate.lower().endswith((".webp", ".jpg", ".jpeg", ".png", ".part", ".ytdl")):
+                            final_path = candidate
+                            break
+                if (not final_path or not os.path.exists(final_path)) and norm_audio_fmt and norm_audio_fmt != "best":
+                    base_guess = os.path.splitext(ydl.prepare_filename(info))[0]
+                    alt = f"{base_guess}.{norm_audio_fmt}"
+                    if os.path.exists(alt):
+                        final_path = alt
                 if not final_path:
                     final_path = ydl.prepare_filename(info)
 
@@ -996,12 +1248,14 @@ def download_media(
                         "error": f"Download finished but output file is missing or empty: {final_path}",
                     })
 
+                final_ext = os.path.splitext(final_path)[1].lstrip(".").upper()
                 return json.dumps({
                     "ok": True,
                     "file_path": final_path,
                     "size_bytes": os.path.getsize(final_path),
                     "engine_version": engine_ver,
                     "extractor": info.get("extractor") or "yt-dlp",
+                    "container": final_ext or (norm_audio_fmt.upper() if norm_audio_fmt else ""),
                 })
     except _DownloadCancelled:
         _cleanup_partial_files(output_dir, safe_title, saved_paths)

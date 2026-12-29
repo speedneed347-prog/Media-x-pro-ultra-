@@ -460,19 +460,200 @@ class MediaDownloadManager(
     }
 
     /**
+     * Downloads a single playlist track as audio via yt-dlp + FFmpeg respecting the user's
+     * configured format, bitrate, subfolder, filename numbering, cover art, and metadata tags.
+     */
+    suspend fun downloadPlaylistAudioTrack(
+        taskId: String,
+        track: PlaylistTrackItem,
+        playlistTitle: String,
+        settings: PlaylistAudioSettings,
+        trackPosition: Int,
+        trackTotal: Int,
+        completedSoFar: Int,
+        skippedSoFar: Int,
+        failedSoFar: Int,
+        onProgress: (ActiveDownloadState) -> Unit,
+    ): Pair<ActiveDownloadState, String> = withContext(Dispatchers.IO) {
+        val bridge = pythonBridge
+            ?: return@withContext ActiveDownloadState(
+                taskId = taskId,
+                title = track.title,
+                formatLabel = "${settings.format.label} Audio",
+                resolution = settings.quality.displayLabel,
+                sourceUrl = track.url,
+                status = DownloadTaskStatus.FAILED,
+                bytesDownloaded = 0L,
+                totalBytes = null,
+                progress = null,
+                errorMessage = "Embedded Python runtime is unavailable.",
+                batchCurrentIndex = trackPosition,
+                batchTotalCount = trackTotal,
+                batchCompletedCount = completedSoFar,
+                batchSkippedCount = skippedSoFar,
+                batchFailedCount = failedSoFar + 1,
+            ) to settings.format.extension.uppercase(Locale.ROOT)
+
+        val targetDir = if (settings.createSubfolder) {
+            val folderName = truncateUtf8Bytes(sanitizeFilename(playlistTitle), maxBytes = 80)
+                .ifBlank { "youtube_playlist" }
+            File(fileStore.vaultDir, folderName).apply { mkdirs() }
+        } else {
+            fileStore.vaultDir
+        }
+
+        val numPrefix = if (settings.numberFilenames) {
+            val padWidth = if (trackTotal >= 100) 3 else 2
+            "${track.index.toString().padStart(padWidth, '0')}_"
+        } else {
+            ""
+        }
+        val safeTitle = truncateUtf8Bytes(
+            "${numPrefix}${sanitizeFilename(track.title)}",
+            maxBytes = 120,
+        ).ifBlank { "${numPrefix}track_${track.index}" }
+
+        var state = ActiveDownloadState(
+            taskId = taskId,
+            title = track.title,
+            formatLabel = "${settings.format.label} • ${if (settings.format.supportsBitrate) settings.quality.displayLabel else "Best"}",
+            resolution = if (settings.format.supportsBitrate) settings.quality.displayLabel else "Audio Only",
+            sourceUrl = track.url,
+            status = DownloadTaskStatus.DOWNLOADING,
+            bytesDownloaded = 0L,
+            totalBytes = null,
+            progress = 0f,
+            stageNote = "Track $trackPosition/$trackTotal • Starting…",
+            batchCurrentIndex = trackPosition,
+            batchTotalCount = trackTotal,
+            batchCompletedCount = completedSoFar,
+            batchSkippedCount = skippedSoFar,
+            batchFailedCount = failedSoFar,
+        )
+        onProgress(state)
+
+        try {
+            val freeBytes = runCatching { StatFs(targetDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+            if (freeBytes < 20L * 1024L * 1024L) {
+                throw IllegalStateException("Insufficient storage space (${freeBytes / (1024 * 1024)} MB free).")
+            }
+
+            val outcome = bridge.downloadMedia(
+                url = track.url,
+                formatSelector = "bestaudio/best",
+                outputDir = targetDir,
+                safeTitle = safeTitle,
+                cookiesFile = authStore?.cookieFileForYtDlp(),
+                audioFormat = settings.format.codecArg,
+                audioQualityKbps = if (settings.format.supportsBitrate) settings.quality.kbps else 0,
+                embedThumbnail = settings.embedThumbnail && settings.format.supportsCoverEmbed,
+                embedMetadata = settings.embedMetadata,
+            ) { status, downloaded, total, speed, _ ->
+                val effTotal = total.takeIf { it > 0L }
+                val prog = if (effTotal != null && effTotal > 0L) {
+                    (downloaded.toFloat() / effTotal.toFloat()).coerceIn(0f, 0.99f)
+                } else null
+                val note = when (status) {
+                    "finished" -> "Track $trackPosition/$trackTotal • Converting to ${settings.format.label}…"
+                    else -> "Track $trackPosition/$trackTotal • Downloading audio…"
+                }
+                state = state.copy(
+                    status = if (status == "finished") DownloadTaskStatus.TRANSCODING else DownloadTaskStatus.DOWNLOADING,
+                    bytesDownloaded = downloaded,
+                    totalBytes = effTotal,
+                    speedBytesPerSec = speed,
+                    progress = prog,
+                    stageNote = note,
+                )
+                onProgress(state)
+            }
+
+            when (outcome) {
+                is PythonDownloadOutcome.Ok -> {
+                    val savedFile = File(outcome.filePath)
+                    if (!savedFile.exists() || savedFile.length() <= 0L) {
+                        throw IllegalStateException("Audio file missing or empty after conversion.")
+                    }
+                    val sha = verifier.sha256Hex(savedFile)
+                    val resolvedContainer = outcome.container.ifBlank {
+                        savedFile.extension.uppercase(Locale.ROOT).ifBlank { settings.format.extension.uppercase(Locale.ROOT) }
+                    }
+                    val done = state.copy(
+                        status = DownloadTaskStatus.COMPLETED,
+                        bytesDownloaded = savedFile.length(),
+                        totalBytes = savedFile.length(),
+                        progress = 1f,
+                        savedFilePath = savedFile.absolutePath,
+                        savedSha256 = sha,
+                        stageNote = "Saved ($trackPosition/$trackTotal)",
+                        batchCompletedCount = completedSoFar + 1,
+                    )
+                    onProgress(done)
+                    done to resolvedContainer
+                }
+                is PythonDownloadOutcome.Cancelled -> {
+                    cleanupPartialFiles(targetDir, safeTitle)
+                    throw kotlinx.coroutines.CancellationException(outcome.message)
+                }
+                is PythonDownloadOutcome.HttpError -> {
+                    cleanupPartialFiles(targetDir, safeTitle)
+                    state.copy(
+                        status = DownloadTaskStatus.FAILED,
+                        errorMessage = "HTTP ${outcome.httpStatus}: ${outcome.errorMessage}",
+                        batchFailedCount = failedSoFar + 1,
+                    ) to settings.format.extension.uppercase(Locale.ROOT)
+                }
+                is PythonDownloadOutcome.Failed -> {
+                    cleanupPartialFiles(targetDir, safeTitle)
+                    state.copy(
+                        status = DownloadTaskStatus.FAILED,
+                        errorMessage = outcome.errorMessage,
+                        batchFailedCount = failedSoFar + 1,
+                    ) to settings.format.extension.uppercase(Locale.ROOT)
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            cleanupPartialFiles(targetDir, safeTitle)
+            throw e
+        } catch (e: Exception) {
+            cleanupPartialFiles(targetDir, safeTitle)
+            state.copy(
+                status = DownloadTaskStatus.FAILED,
+                errorMessage = e.message ?: "Track download failed",
+                batchFailedCount = failedSoFar + 1,
+            ) to settings.format.extension.uppercase(Locale.ROOT)
+        }
+    }
+
+    /**
      * Zero-permission export to the public Downloads/MediaX folder on Android 10+ (API 29+).
      */
-    suspend fun exportToDeviceDownloads(filePath: String, displayName: String, mimeType: String): Result<String> =
+    suspend fun exportToDeviceDownloads(
+        filePath: String,
+        displayName: String,
+        mimeType: String,
+        relativeSubfolder: String? = null,
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val src = File(filePath)
                 require(src.exists()) { "Downloaded file no longer exists in Vault." }
 
+                val relPath = buildString {
+                    append(Environment.DIRECTORY_DOWNLOADS)
+                    append("/MediaX")
+                    val cleanSub = relativeSubfolder?.let { truncateUtf8Bytes(sanitizeFilename(it), 80) }.orEmpty()
+                    if (cleanSub.isNotBlank()) {
+                        append("/")
+                        append(cleanSub)
+                    }
+                }
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, displayName)
                         put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MediaX")
+                        put(MediaStore.Downloads.RELATIVE_PATH, relPath)
                         put(MediaStore.Downloads.IS_PENDING, 1)
                     }
                     val resolver = context.contentResolver
@@ -485,7 +666,7 @@ class MediaDownloadManager(
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)
-                    "Saved to Downloads/MediaX/$displayName"
+                    "Saved to $relPath/$displayName"
                 } else {
                     "Stored safely in app vault: ${src.name}"
                 }
@@ -641,6 +822,10 @@ class MediaDownloadManager(
                 val isPartial = lower.endsWith(".part") ||
                     lower.endsWith(".ytdl") ||
                     lower.endsWith(".temp") ||
+                    lower.endsWith(".webp") ||
+                    lower.endsWith(".jpg") ||
+                    lower.endsWith(".jpeg") ||
+                    lower.endsWith(".png") ||
                     lower.contains(".part-frag") ||
                     lower.contains(".temp.") ||
                     INTERMEDIATE_STREAM_RE.containsMatchIn(lower)

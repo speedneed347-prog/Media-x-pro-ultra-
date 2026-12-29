@@ -100,6 +100,7 @@ sealed interface PythonDownloadOutcome {
         val sizeBytes: Long,
         val engineVersion: String,
         val extractor: String,
+        val container: String = "",
     ) : PythonDownloadOutcome
     data class HttpError(
         val httpStatus: Int,
@@ -710,7 +711,12 @@ class EmbeddedPythonBridge(private val context: Context?) {
         }
     }
 
-    fun extractMedia(url: String, cookiesFile: File?): PythonExtractOutcome {
+    fun extractMedia(
+        url: String,
+        cookiesFile: File?,
+        playlistAudioEnabled: Boolean = false,
+        playlistMaxItems: Int = 0,
+    ): PythonExtractOutcome {
         if (!ensureInitialized()) {
             return PythonExtractOutcome.Unavailable(
                 PythonRuntimeManager.lastInitError ?: "Embedded Python runtime unavailable.",
@@ -729,6 +735,8 @@ class EmbeddedPythonBridge(private val context: Context?) {
                 cookiesFile?.takeIf { it.exists() && it.length() > 0L }?.absolutePath,
                 paths.ldLibraryPath,
                 ytdlpCacheDir,
+                playlistAudioEnabled,
+                playlistMaxItems,
             ).toString()
             parseExtractJson(url, rawJson)
         } catch (t: Throwable) {
@@ -747,6 +755,10 @@ class EmbeddedPythonBridge(private val context: Context?) {
         outputDir: File,
         safeTitle: String,
         cookiesFile: File?,
+        audioFormat: String? = null,
+        audioQualityKbps: Int = 0,
+        embedThumbnail: Boolean = false,
+        embedMetadata: Boolean = false,
         onProgress: (status: String, downloaded: Long, total: Long, speed: Long, eta: Long) -> Unit,
     ): PythonDownloadOutcome {
         if (!ensureInitialized()) {
@@ -778,6 +790,10 @@ class EmbeddedPythonBridge(private val context: Context?) {
                 cb,
                 paths.ldLibraryPath,
                 ytdlpCacheDir,
+                audioFormat,
+                audioQualityKbps,
+                embedThumbnail,
+                embedMetadata,
             ).toString()
             parseDownloadJson(rawJson)
         } catch (t: Throwable) {
@@ -909,6 +925,28 @@ class EmbeddedPythonBridge(private val context: Context?) {
             }
         }
 
+        val playlistArr = root.optJSONArray("playlist_entries")
+        val playlistEntries = buildList {
+            if (playlistArr != null) {
+                for (i in 0 until playlistArr.length()) {
+                    val pe = playlistArr.optJSONObject(i) ?: continue
+                    val trackUrl = pe.optString("url", "").trim()
+                    if (trackUrl.isBlank()) continue
+                    add(
+                        com.example.core.extractor.PlaylistTrackItem(
+                            index = pe.optInt("index", i + 1),
+                            id = pe.optString("id", (i + 1).toString()),
+                            title = pe.optString("title", "Track ${i + 1}"),
+                            url = trackUrl,
+                            durationMs = if (pe.isNull("duration_ms")) null else pe.optLong("duration_ms"),
+                            uploader = pe.optString("uploader").takeIf { it.isNotBlank() && it != "null" },
+                            thumbnailUrl = pe.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" },
+                        ),
+                    )
+                }
+            }
+        }
+
         return PythonExtractOutcome.Ok(
             ExtractedMedia(
                 sourceUrl = root.optString("source_url", sourceUrl),
@@ -921,7 +959,10 @@ class EmbeddedPythonBridge(private val context: Context?) {
                 extractorUsed = "yt-dlp $engineVer (${root.optString("extractor", "generic")})",
                 formats = formats,
                 isPlaylist = root.optBoolean("is_playlist", false),
-                playlistCount = root.optInt("playlist_count", 0),
+                playlistCount = root.optInt("playlist_count", playlistEntries.size),
+                playlistTitle = root.optString("playlist_title").takeIf { it.isNotBlank() && it != "null" },
+                playlistEntries = playlistEntries,
+                hasPlaylistParam = root.optBoolean("has_playlist_param", false),
                 subtitles = subs,
                 engineVersion = engineVer,
             ),
@@ -953,6 +994,7 @@ class EmbeddedPythonBridge(private val context: Context?) {
             sizeBytes = root.optLong("size_bytes", 0L),
             engineVersion = engineVer,
             extractor = root.optString("extractor", "yt-dlp"),
+            container = root.optString("container", ""),
         )
     }
 

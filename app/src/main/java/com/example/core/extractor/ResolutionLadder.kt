@@ -13,6 +13,7 @@ object ResolutionLadder {
     )
 
     val STANDARD_TIERS: List<TierSpec> = listOf(
+        TierSpec(4320, "8K UHD", "4320p", 35_000_000L),
         TierSpec(2160, "4K UHD", "2160p", 12_000_000L),
         TierSpec(1440, "2K QHD", "1440p", 6_500_000L),
         TierSpec(1080, "Full HD", "1080p", 3_500_000L),
@@ -26,6 +27,7 @@ object ResolutionLadder {
     private const val AUDIO_REFERENCE_BPS = 128_000L
 
     fun tierNameForHeight(heightPx: Int): String = when {
+        heightPx >= 4320 -> "8K UHD"
         heightPx >= 2160 -> "4K UHD"
         heightPx >= 1440 -> "2K QHD"
         heightPx >= 1080 -> "Full HD"
@@ -42,6 +44,7 @@ object ResolutionLadder {
     fun inferHeightFromHint(url: String, title: String? = null): Int {
         val text = "${url.lowercase(Locale.ROOT)} ${title.orEmpty().lowercase(Locale.ROOT)}"
         return when {
+            Regex("""\b(4320p|8k)\b""").containsMatchIn(text) -> 4320
             Regex("""\b(2160p|4k|uhd)\b""").containsMatchIn(text) -> 2160
             Regex("""\b(1440p|2k|qhd)\b""").containsMatchIn(text) -> 1440
             Regex("""\b(1080p|full[_ -]?hd|fhd)\b""").containsMatchIn(text) -> 1080
@@ -237,11 +240,11 @@ object ResolutionLadder {
         repMatches.forEachIndexed { idx, match ->
             val attrs = match.groupValues[1]
             val body = match.groupValues[2]
-            val w = Regex("""width=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val h = Regex("""height=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val bw = Regex("""bandwidth=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1)?.toLongOrNull()
-            val codecs = Regex("""codecs=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1) ?: "DASH"
-            val mime = Regex("""mimeType=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1).orEmpty()
+            val w = Regex("""\bwidth=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val h = Regex("""\bheight=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val bw = Regex("""\bbandwidth=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1)?.toLongOrNull()
+            val codecs = Regex("""\bcodecs=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1) ?: "DASH"
+            val mime = Regex("""\bmimeType=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1).orEmpty()
             val isAudio = mime.startsWith("audio/", ignoreCase = true) || (h == 0 && w == 0 && codecs.startsWith("mp4a", true))
 
             val baseUrlTag = Regex("""<BaseURL[^>]*>(.*?)</BaseURL>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -294,7 +297,10 @@ object ResolutionLadder {
         }
 
         val deduped = results
-            .groupBy { if (it.isAudioOnly) "audio" else "${it.heightPx}" }
+            .groupBy {
+                if (it.isAudioOnly) "audio_${it.codecs}_${it.bitrateBps ?: 0L}"
+                else "${it.heightPx}x${it.widthPx}_${it.codecs.substringBefore('.')}"
+            }
             .map { (_, group) -> group.maxByOrNull { it.bitrateBps ?: 0L }!! }
             .sortedWith(compareByDescending<MediaFormatOption> { it.heightPx }.thenByDescending { it.bitrateBps ?: 0L })
 

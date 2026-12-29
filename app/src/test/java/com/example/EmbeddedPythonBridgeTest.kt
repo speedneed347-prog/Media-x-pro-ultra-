@@ -167,6 +167,65 @@ class EmbeddedPythonBridgeTest {
     }
 
     @Test
+    fun `parseExtractJson and parseDownloadJson map playlist entries, playlist flag, and audio container`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val bridge = EmbeddedPythonBridge(context)
+
+        val playlistJson = """
+            {
+              "ok": true,
+              "source_url": "https://www.youtube.com/playlist?list=PL12345",
+              "title": "My Music Mix",
+              "site_name": "YouTube",
+              "extractor": "youtube:tab",
+              "engine_version": "2026.12.12",
+              "is_playlist": true,
+              "playlist_count": 2,
+              "playlist_title": "My Music Mix",
+              "has_playlist_param": true,
+              "formats": [],
+              "playlist_entries": [
+                {
+                  "index": 1,
+                  "id": "abc12345678",
+                  "title": "Song One",
+                  "url": "https://www.youtube.com/watch?v=abc12345678",
+                  "duration_ms": 215000,
+                  "uploader": "Artist A",
+                  "thumbnail_url": "https://img.example.com/1.jpg"
+                },
+                {
+                  "index": 2,
+                  "id": "xyz98765432",
+                  "title": "Song Two",
+                  "url": "https://www.youtube.com/watch?v=xyz98765432",
+                  "duration_ms": 180000,
+                  "uploader": "Artist B",
+                  "thumbnail_url": null
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val ok = bridge.parseExtractJson("https://www.youtube.com/playlist?list=PL12345", playlistJson) as PythonExtractOutcome.Ok
+        assertTrue(ok.media.isPlaylist)
+        assertTrue(ok.media.hasPlaylistParam)
+        assertEquals("My Music Mix", ok.media.playlistTitle)
+        assertEquals(2, ok.media.playlistEntries.size)
+        assertEquals(1, ok.media.playlistEntries[0].index)
+        assertEquals("Song One", ok.media.playlistEntries[0].title)
+        assertEquals(215000L, ok.media.playlistEntries[0].durationMs)
+        assertEquals("Artist A", ok.media.playlistEntries[0].uploader)
+        assertNull(ok.media.playlistEntries[1].thumbnailUrl)
+
+        val audioOk = bridge.parseDownloadJson(
+            """{"ok": true, "file_path": "/data/vault/mix/01_Song_One.mp3", "size_bytes": 5120000, "container": "MP3", "engine_version": "2026.12.12", "extractor": "youtube"}""",
+        ) as PythonDownloadOutcome.Ok
+        assertEquals("MP3", audioOk.container)
+        assertEquals(5120000L, audioOk.sizeBytes)
+    }
+
+    @Test
     fun `probeRuntime never crashes or fabricates availability on pure JVM without native libs`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val bridge = EmbeddedPythonBridge(context)

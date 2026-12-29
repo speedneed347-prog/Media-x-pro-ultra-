@@ -26,10 +26,15 @@ import com.example.core.engine.SetupProgressState
 import com.example.core.engine.SetupSummaryPlan
 import com.example.core.extractor.ActiveDownloadState
 import com.example.core.extractor.DownloadTaskStatus
+import com.example.core.extractor.ExtractedMedia
 import com.example.core.extractor.ExtractionState
 import com.example.core.extractor.MediaDownloadManager
 import com.example.core.extractor.MediaExtractorService
 import com.example.core.extractor.MediaFormatOption
+import com.example.core.extractor.PlaylistAudioSettings
+import com.example.core.extractor.PlaylistAudioSettingsStore
+import com.example.core.extractor.PlaylistDownloadBehavior
+import com.example.core.extractor.PlaylistTrackItem
 import com.example.core.manifest.ManifestRepository
 import com.example.core.player.MediaMimeHelper
 import com.example.core.player.PlayerMediaRequest
@@ -120,6 +125,8 @@ data class MediaXUiState(
     val activeDownload: ActiveDownloadState? = null,
     val pendingRetryExtractUrl: String? = null,
     val activePlayerRequest: PlayerMediaRequest? = null,
+    // YouTube Playlist Audio Batch Download settings (configured inside Settings)
+    val playlistAudioSettings: PlaylistAudioSettings = PlaylistAudioSettings(),
     // YouTube HTTP 403 / 429 Self-Repair state
     val youtubeAuthConfig: YouTubeAuthConfig = YouTubeAuthConfig(),
     val lastHttpDiagnostic: Http403DiagnosticReport? = null,
@@ -151,6 +158,7 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
     private val verifier = CryptoVerifier()
     private val fileStore = EngineFileStore(application, verifier)
     private val authStore = YouTubeAuthConfigStore(application)
+    private val playlistAudioStore = PlaylistAudioSettingsStore(application)
     private val http403Repair = YouTube403SelfRepair(fileStore, authStore)
     private val manifestRepo = ManifestRepository(application, fileStore, verifier)
     private val diagnosticEngine = DiagnosticEngine(fileStore, verifier, dao)
@@ -178,6 +186,7 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                 ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name)
             }.getOrDefault(ThemeMode.SYSTEM),
             youtubeAuthConfig = authStore.readConfig(),
+            playlistAudioSettings = playlistAudioStore.read(),
             lastUpdateCheckMs = prefs.getLong("last_update_check_ms", 0L),
             lastSuccessfulHealthCheckMs = prefs.getLong("last_successful_health_check_ms", 0L),
             consentState = bootstrapManager.readConsentState(),
@@ -579,6 +588,12 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(themeMode = mode) }
     }
 
+    fun updatePlaylistAudioSettings(transform: (PlaylistAudioSettings) -> PlaylistAudioSettings) {
+        val updated = transform(_uiState.value.playlistAudioSettings)
+        playlistAudioStore.write(updated)
+        _uiState.update { it.copy(playlistAudioSettings = updated) }
+    }
+
     fun openRepairCenter() {
         _uiState.update { it.copy(showRepairCenter = true, selectedEngineId = null) }
     }
@@ -689,7 +704,8 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                     ),
                 )
             }
-            when (val res = extractorService.extract(target)) {
+            val plSettings = _uiState.value.playlistAudioSettings
+            when (val res = extractorService.extract(target, playlistAudioSettings = plSettings)) {
                 is MediaExtractorService.ExtractResult.Ok -> {
                     _uiState.update {
                         it.copy(
@@ -697,6 +713,12 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                             selectedFormatId = res.media.formats.firstOrNull()?.id,
                             pendingRetryExtractUrl = null,
                         )
+                    }
+                    if (plSettings.enabled &&
+                        res.media.playlistEntries.isNotEmpty() &&
+                        plSettings.behavior == PlaylistDownloadBehavior.AUTO_DOWNLOAD
+                    ) {
+                        startPlaylistAudioDownload(res.media, res.media.playlistEntries)
                     }
                 }
                 is MediaExtractorService.ExtractResult.EngineBroken -> {
@@ -736,7 +758,7 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                         if (outcome == RepairOutcome.SUCCESS) {
-                            when (val retryRes = extractorService.extract(target)) {
+                            when (val retryRes = extractorService.extract(target, playlistAudioSettings = plSettings)) {
                                 is MediaExtractorService.ExtractResult.Ok -> {
                                     _uiState.update {
                                         it.copy(
@@ -745,6 +767,12 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                                             lastBannerMessage = "Auto-repaired extractor and resumed extraction",
                                             lastBannerIsError = false,
                                         )
+                                    }
+                                    if (plSettings.enabled &&
+                                        retryRes.media.playlistEntries.isNotEmpty() &&
+                                        plSettings.behavior == PlaylistDownloadBehavior.AUTO_DOWNLOAD
+                                    ) {
+                                        startPlaylistAudioDownload(retryRes.media, retryRes.media.playlistEntries)
                                     }
                                     return@launch
                                 }
@@ -1153,15 +1181,259 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(activeDownload = null) }
     }
 
+    fun startPlaylistAudioDownload(media: ExtractedMedia, tracks: List<PlaylistTrackItem>) {
+        val state = _uiState.value
+        if (state.activeDownload?.status == DownloadTaskStatus.DOWNLOADING ||
+            state.activeDownload?.status == DownloadTaskStatus.TRANSCODING ||
+            state.activeDownload?.status == DownloadTaskStatus.SAVING
+        ) {
+            _uiState.update {
+                it.copy(lastBannerMessage = "A download is already in progress.", lastBannerIsError = true)
+            }
+            return
+        }
+
+        val settings = state.playlistAudioSettings
+        val queue = if (settings.maxItems.limit > 0) tracks.take(settings.maxItems.limit) else tracks
+        if (queue.isEmpty()) {
+            _uiState.update {
+                it.copy(lastBannerMessage = "No playlist tracks selected.", lastBannerIsError = true)
+            }
+            return
+        }
+
+        val playlistTitle = media.playlistTitle?.takeIf { it.isNotBlank() } ?: media.title.ifBlank { "YouTube Playlist" }
+        val total = queue.size
+
+        downloadJob = viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            MediaDownloadForegroundService.startOrUpdate(
+                context = appCtx,
+                title = playlistTitle,
+                text = "Preparing $total audio tracks (${settings.format.label})…",
+                progress = 0,
+            )
+
+            val existingItems = downloadedMedia.value.filter { File(it.filePath).exists() }
+            val existingUrls = existingItems.mapTo(mutableSetOf()) { it.sourceUrl.trim() }
+            val existingVideoIds = existingItems.mapNotNullTo(mutableSetOf()) { extractYouTubeVideoId(it.sourceUrl) }
+
+            var completed = 0
+            var skipped = 0
+            var failed = 0
+            var totalSavedBytes = 0L
+            var lastError: String? = null
+            val batchId = "playlist_${UUID.randomUUID()}"
+
+            try {
+                var lastNotifMs = 0L
+                for ((idx, track) in queue.withIndex()) {
+                    val position = idx + 1
+                    val trackVideoId = track.id.takeIf { it.length in 8..16 } ?: extractYouTubeVideoId(track.url)
+                    val alreadyExists = settings.skipExisting && (
+                        existingUrls.contains(track.url.trim()) ||
+                            (trackVideoId != null && existingVideoIds.contains(trackVideoId))
+                        )
+                    if (alreadyExists) {
+                        skipped++
+                        val skipState = ActiveDownloadState(
+                            taskId = batchId,
+                            title = playlistTitle,
+                            formatLabel = "${settings.format.label} Audio",
+                            resolution = if (settings.format.supportsBitrate) settings.quality.displayLabel else "Audio Only",
+                            sourceUrl = track.url,
+                            status = DownloadTaskStatus.DOWNLOADING,
+                            bytesDownloaded = totalSavedBytes,
+                            totalBytes = null,
+                            progress = position.toFloat() / total.toFloat(),
+                            stageNote = "Skipped existing ($position/$total): ${track.title}",
+                            batchCurrentIndex = position,
+                            batchTotalCount = total,
+                            batchCompletedCount = completed,
+                            batchSkippedCount = skipped,
+                            batchFailedCount = failed,
+                        )
+                        _uiState.update { it.copy(activeDownload = skipState) }
+                        MediaDownloadForegroundService.startOrUpdate(
+                            context = appCtx,
+                            title = playlistTitle,
+                            text = "Track $position/$total • Skipped existing ($skipped)",
+                            progress = ((position * 100f) / total).toInt().coerceIn(0, 100),
+                        )
+                        continue
+                    }
+
+                    val trackTaskId = UUID.randomUUID().toString()
+                    val (trackState, resolvedContainer) = downloadManager.downloadPlaylistAudioTrack(
+                        taskId = trackTaskId,
+                        track = track,
+                        playlistTitle = playlistTitle,
+                        settings = settings,
+                        trackPosition = position,
+                        trackTotal = total,
+                        completedSoFar = completed,
+                        skippedSoFar = skipped,
+                        failedSoFar = failed,
+                    ) { progressState ->
+                        _uiState.update { it.copy(activeDownload = progressState) }
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifMs >= 450L) {
+                            lastNotifMs = now
+                            val trackPct = progressState.progress?.coerceIn(0f, 1f) ?: 0f
+                            val overallPct = (((idx + trackPct) / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                            MediaDownloadForegroundService.startOrUpdate(
+                                context = appCtx,
+                                title = "$playlistTitle ($position/$total)",
+                                text = "${track.title} • ${progressState.stageNote ?: settings.format.label}",
+                                progress = overallPct,
+                            )
+                        }
+                    }
+
+                    if (trackState.status == DownloadTaskStatus.COMPLETED && trackState.savedFilePath != null) {
+                        val sizeBytes = trackState.totalBytes ?: trackState.bytesDownloaded
+                        totalSavedBytes += sizeBytes
+                        val qualityLabel = if (settings.format.supportsBitrate) settings.quality.displayLabel else "Audio Only"
+                        val entity = DownloadedMediaEntity(
+                            id = trackTaskId,
+                            title = track.title,
+                            sourceUrl = track.url,
+                            resolution = qualityLabel,
+                            formatLabel = "${settings.format.label} Audio",
+                            container = resolvedContainer.uppercase(),
+                            filePath = trackState.savedFilePath,
+                            sizeBytes = sizeBytes,
+                            sha256Hash = trackState.savedSha256.orEmpty(),
+                            thumbnailUrl = track.thumbnailUrl ?: media.thumbnailUrl,
+                            exportedToPublic = false,
+                            downloadedAt = System.currentTimeMillis(),
+                        )
+                        dao.upsertDownloadedMedia(entity)
+                        existingUrls.add(track.url.trim())
+                        if (trackVideoId != null) existingVideoIds.add(trackVideoId)
+                        completed++
+                    } else if (trackState.status == DownloadTaskStatus.FAILED) {
+                        failed++
+                        lastError = trackState.errorMessage ?: "Track $position failed"
+                    }
+                }
+
+                val newVaultHash = fileStore.computeVaultChecksum().second
+                val summaryParts = buildList {
+                    if (completed > 0) add("$completed saved")
+                    if (skipped > 0) add("$skipped skipped")
+                    if (failed > 0) add("$failed failed")
+                }.joinToString(", ").ifBlank { "No tracks downloaded" }
+
+                val finalStatus = if (completed == 0 && skipped == 0 && failed > 0) {
+                    DownloadTaskStatus.FAILED
+                } else {
+                    DownloadTaskStatus.COMPLETED
+                }
+
+                _uiState.update {
+                    it.copy(
+                        expectedVaultChecksum = newVaultHash,
+                        activeDownload = ActiveDownloadState(
+                            taskId = batchId,
+                            title = playlistTitle,
+                            formatLabel = "${settings.format.label} Playlist Audio",
+                            resolution = if (settings.format.supportsBitrate) settings.quality.displayLabel else "Audio Only",
+                            sourceUrl = media.sourceUrl,
+                            status = finalStatus,
+                            bytesDownloaded = totalSavedBytes,
+                            totalBytes = totalSavedBytes.takeIf { b -> b > 0L },
+                            progress = 1f,
+                            stageNote = "Done • $summaryParts",
+                            errorMessage = if (finalStatus == DownloadTaskStatus.FAILED) lastError else null,
+                            batchCurrentIndex = total,
+                            batchTotalCount = total,
+                            batchCompletedCount = completed,
+                            batchSkippedCount = skipped,
+                            batchFailedCount = failed,
+                        ),
+                        lastBannerMessage = "Playlist audio finished: $summaryParts.",
+                        lastBannerIsError = finalStatus == DownloadTaskStatus.FAILED,
+                    )
+                }
+                refreshStorageOnly()
+            } catch (_: CancellationException) {
+                val newVaultHash = fileStore.computeVaultChecksum().second
+                _uiState.update {
+                    it.copy(
+                        expectedVaultChecksum = newVaultHash,
+                        activeDownload = ActiveDownloadState(
+                            taskId = batchId,
+                            title = playlistTitle,
+                            formatLabel = "${settings.format.label} Playlist Audio",
+                            resolution = if (settings.format.supportsBitrate) settings.quality.displayLabel else "Audio Only",
+                            sourceUrl = media.sourceUrl,
+                            status = DownloadTaskStatus.CANCELLED,
+                            bytesDownloaded = totalSavedBytes,
+                            totalBytes = null,
+                            progress = null,
+                            stageNote = "Cancelled • $completed saved, $skipped skipped",
+                            batchCurrentIndex = (completed + skipped + failed).coerceAtMost(total),
+                            batchTotalCount = total,
+                            batchCompletedCount = completed,
+                            batchSkippedCount = skipped,
+                            batchFailedCount = failed,
+                        ),
+                        lastBannerMessage = "Playlist download cancelled ($completed saved).",
+                        lastBannerIsError = false,
+                    )
+                }
+                refreshStorageOnly()
+            } finally {
+                MediaDownloadForegroundService.stop(appCtx)
+            }
+        }
+    }
+
+    private fun extractYouTubeVideoId(url: String): String? {
+        val trimmed = url.trim()
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.contains("youtu.be")) {
+            return uri.pathSegments.firstOrNull()?.takeIf { it.length in 8..16 }
+        }
+        if (host.contains("youtube.com")) {
+            uri.getQueryParameter("v")?.takeIf { it.length in 8..16 }?.let { return it }
+            val segs = uri.pathSegments
+            if (segs.size >= 2 && (segs[0] == "shorts" || segs[0] == "embed" || segs[0] == "live")) {
+                return segs[1].takeIf { it.length in 8..16 }
+            }
+        }
+        return null
+    }
+
     fun exportMediaToDeviceDownloads(item: DownloadedMediaEntity) {
         viewModelScope.launch {
             val mime = MediaMimeHelper.mimeForContainer(item.container)
+            val ext = item.container.lowercase()
+            val isAudio = ext in setOf("mp3", "m4a", "opus", "flac", "aac", "ogg", "wav")
             val safeExportBase = MediaDownloadManager.truncateUtf8Bytes(
                 MediaDownloadManager.sanitizeFilename(item.title),
                 maxBytes = 100,
-            ).ifBlank { "mediax_video" }
-            val displayName = "${safeExportBase}_${item.resolution.replace("×", "x")}.${item.container.lowercase()}"
-            val result = downloadManager.exportToDeviceDownloads(item.filePath, displayName, mime)
+            ).ifBlank { if (isAudio) "mediax_audio" else "mediax_video" }
+            val displayName = if (isAudio) {
+                "$safeExportBase.$ext"
+            } else {
+                "${safeExportBase}_${item.resolution.replace("×", "x")}.$ext"
+            }
+            val parentSubfolder = runCatching {
+                val parent = File(item.filePath).parentFile
+                val vaultCanonical = fileStore.vaultDir.canonicalPath
+                if (parent != null && parent.canonicalPath != vaultCanonical && parent.canonicalPath.startsWith(vaultCanonical)) {
+                    parent.name
+                } else null
+            }.getOrNull()
+            val result = downloadManager.exportToDeviceDownloads(
+                filePath = item.filePath,
+                displayName = displayName,
+                mimeType = mime,
+                relativeSubfolder = parentSubfolder,
+            )
             result.onSuccess { msg ->
                 dao.markMediaExported(item.id)
                 _uiState.update { it.copy(lastBannerMessage = msg, lastBannerIsError = false) }

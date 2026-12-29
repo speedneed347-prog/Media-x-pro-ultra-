@@ -31,6 +31,16 @@ data class MediaFormatOption(
     val needsMerge: Boolean = false,
 )
 
+data class PlaylistTrackItem(
+    val index: Int,
+    val id: String,
+    val title: String,
+    val url: String,
+    val durationMs: Long? = null,
+    val uploader: String? = null,
+    val thumbnailUrl: String? = null,
+)
+
 data class ExtractedMedia(
     val sourceUrl: String,
     val title: String,
@@ -46,6 +56,9 @@ data class ExtractedMedia(
     val extractedAtEpochMs: Long = System.currentTimeMillis(),
     val isPlaylist: Boolean = false,
     val playlistCount: Int = 0,
+    val playlistTitle: String? = null,
+    val playlistEntries: List<PlaylistTrackItem> = emptyList(),
+    val hasPlaylistParam: Boolean = false,
     val subtitles: List<String> = emptyList(),
     val engineVersion: String? = null,
 )
@@ -99,6 +112,11 @@ data class ActiveDownloadState(
     val savedFilePath: String? = null,
     val savedSha256: String? = null,
     val diagnosticReport: com.example.core.recovery.Http403DiagnosticReport? = null,
+    val batchCurrentIndex: Int = 0,
+    val batchTotalCount: Int = 0,
+    val batchCompletedCount: Int = 0,
+    val batchSkippedCount: Int = 0,
+    val batchFailedCount: Int = 0,
 )
 
 

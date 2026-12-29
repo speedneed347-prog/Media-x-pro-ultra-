@@ -90,7 +90,10 @@ class MediaExtractorService(
         return ExtractResult.AccessRestricted(report)
     }
 
-    suspend fun extract(rawUrl: String): ExtractResult = withContext(Dispatchers.IO) {
+    suspend fun extract(
+        rawUrl: String,
+        playlistAudioSettings: PlaylistAudioSettings = PlaylistAudioSettings(),
+    ): ExtractResult = withContext(Dispatchers.IO) {
         val trimmed = rawUrl.trim()
         val uri = try {
             URI(trimmed)
@@ -140,6 +143,8 @@ class MediaExtractorService(
                     val pyOutcome = pythonBridge?.extractMedia(
                         url = trimmed,
                         cookiesFile = authStore?.cookieFileForYtDlp(),
+                        playlistAudioEnabled = playlistAudioSettings.enabled,
+                        playlistMaxItems = playlistAudioSettings.maxItems.limit,
                     )
                     when (pyOutcome) {
                         is PythonExtractOutcome.Ok -> ExtractResult.Ok(pyOutcome.media)

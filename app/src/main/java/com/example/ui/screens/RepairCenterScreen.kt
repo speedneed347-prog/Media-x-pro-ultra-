@@ -13,9 +13,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NetworkCheck
@@ -88,6 +92,11 @@ import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.engine.EngineInstallState
+import com.example.core.extractor.PlaylistAudioFormat
+import com.example.core.extractor.PlaylistAudioQuality
+import com.example.core.extractor.PlaylistAudioSettings
+import com.example.core.extractor.PlaylistDownloadBehavior
+import com.example.core.extractor.PlaylistMaxItems
 import com.example.core.manifest.UpstreamDeliveryMode
 import com.example.core.manifest.UpstreamEngineSources
 import com.example.core.security.TrustedKeyPin
@@ -122,7 +131,7 @@ private fun engineRowIcon(category: String): ImageVector = when (category) {
     else -> Icons.Outlined.Build
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RepairCenterScreen(
     uiState: MediaXUiState,
@@ -152,6 +161,7 @@ fun RepairCenterScreen(
     onDismissSetupProgress: () -> Unit = {},
     onInstallOptionalEngine: (String) -> Unit = {},
     onOpenDeviceValidation: () -> Unit = {},
+    onUpdatePlaylistAudioSettings: ((PlaylistAudioSettings) -> PlaylistAudioSettings) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -369,6 +379,214 @@ fun RepairCenterScreen(
                                             modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}"),
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2a. YouTube Playlist Audio Batch Download Settings
+                item { SettingsSectionLabel("YouTube Playlist Audio") }
+                item {
+                    val pl = uiState.playlistAudioSettings
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Surface(
+                            shape = if (pl.enabled) segmentedGroupShape(0, 2) else RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onUpdatePlaylistAudioSettings { s -> s.copy(enabled = !s.enabled) } }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LibraryMusic,
+                                    contentDescription = null,
+                                    tint = if (pl.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Enable Playlist Audio Download",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    Text(
+                                        text = if (pl.enabled) {
+                                            "Active • ${pl.shortSummary()}"
+                                        } else {
+                                            "When enabled, pasting a YouTube playlist link extracts & downloads every track as audio"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (pl.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = pl.enabled,
+                                    onCheckedChange = { checked ->
+                                        onUpdatePlaylistAudioSettings { it.copy(enabled = checked) }
+                                    },
+                                    modifier = Modifier.testTag("playlist_audio_enable_switch"),
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = pl.enabled) {
+                            Surface(
+                                shape = segmentedGroupShape(1, 2),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    // Audio Format
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Audio Format", style = MaterialTheme.typography.labelLarge)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            PlaylistAudioFormat.entries.forEach { fmt ->
+                                                FilterChip(
+                                                    selected = pl.format == fmt,
+                                                    onClick = { onUpdatePlaylistAudioSettings { it.copy(format = fmt) } },
+                                                    label = { Text(fmt.label) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("playlist_format_chip_${fmt.id}"),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Audio Quality / Bitrate
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Audio Quality", style = MaterialTheme.typography.labelLarge)
+                                        if (pl.format.supportsBitrate) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                PlaylistAudioQuality.entries.forEach { q ->
+                                                    FilterChip(
+                                                        selected = pl.quality == q,
+                                                        onClick = { onUpdatePlaylistAudioSettings { it.copy(quality = q) } },
+                                                        label = { Text(q.label) },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        modifier = Modifier
+                                                            .defaultMinSize(minHeight = 48.dp)
+                                                            .testTag("playlist_quality_chip_${q.kbps}"),
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Text(
+                                                text = if (pl.format == PlaylistAudioFormat.FLAC) {
+                                                    "Lossless FLAC output (original stream bitrate preserved)"
+                                                } else {
+                                                    "Best original audio stream without re-encoding"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+
+                                    // Max Tracks
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Max Tracks per Playlist", style = MaterialTheme.typography.labelLarge)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            PlaylistMaxItems.entries.forEach { max ->
+                                                FilterChip(
+                                                    selected = pl.maxItems == max,
+                                                    onClick = { onUpdatePlaylistAudioSettings { it.copy(maxItems = max) } },
+                                                    label = { Text(max.label) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("playlist_max_chip_${max.limit}"),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Behavior on Extract
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("When Playlist Link is Extracted", style = MaterialTheme.typography.labelLarge)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            PlaylistDownloadBehavior.entries.forEach { b ->
+                                                FilterChip(
+                                                    selected = pl.behavior == b,
+                                                    onClick = { onUpdatePlaylistAudioSettings { it.copy(behavior = b) } },
+                                                    label = { Text(b.label) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("playlist_behavior_chip_${b.id}"),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = pl.behavior.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+
+                                    // Toggle options
+                                    PlaylistOptionSwitchRow(
+                                        title = "Create playlist subfolder",
+                                        subtitle = "Group downloaded tracks inside a folder named after the playlist",
+                                        checked = pl.createSubfolder,
+                                        onCheckedChange = { c -> onUpdatePlaylistAudioSettings { it.copy(createSubfolder = c) } },
+                                        testTag = "playlist_subfolder_switch",
+                                    )
+                                    PlaylistOptionSwitchRow(
+                                        title = "Number track filenames",
+                                        subtitle = "Prefix files with track order (01_, 02_, …)",
+                                        checked = pl.numberFilenames,
+                                        onCheckedChange = { c -> onUpdatePlaylistAudioSettings { it.copy(numberFilenames = c) } },
+                                        testTag = "playlist_number_files_switch",
+                                    )
+                                    PlaylistOptionSwitchRow(
+                                        title = "Skip already downloaded",
+                                        subtitle = "Avoid re-downloading tracks already saved in Vault",
+                                        checked = pl.skipExisting,
+                                        onCheckedChange = { c -> onUpdatePlaylistAudioSettings { it.copy(skipExisting = c) } },
+                                        testTag = "playlist_skip_existing_switch",
+                                    )
+                                    PlaylistOptionSwitchRow(
+                                        title = "Embed cover art (thumbnail)",
+                                        subtitle = if (pl.format.supportsCoverEmbed) {
+                                            "Write video thumbnail as album artwork"
+                                        } else {
+                                            "Not supported when keeping Best raw container"
+                                        },
+                                        checked = pl.embedThumbnail && pl.format.supportsCoverEmbed,
+                                        enabled = pl.format.supportsCoverEmbed,
+                                        onCheckedChange = { c -> onUpdatePlaylistAudioSettings { it.copy(embedThumbnail = c) } },
+                                        testTag = "playlist_embed_thumb_switch",
+                                    )
+                                    PlaylistOptionSwitchRow(
+                                        title = "Embed track metadata",
+                                        subtitle = "Write title, artist, and album tags via FFmpeg",
+                                        checked = pl.embedMetadata,
+                                        onCheckedChange = { c -> onUpdatePlaylistAudioSettings { it.copy(embedMetadata = c) } },
+                                        testTag = "playlist_embed_meta_switch",
+                                    )
                                 }
                             }
                         }
@@ -1676,3 +1894,43 @@ private fun EngineSettingsRow(
         }
     }
 }
+
+@Composable
+private fun PlaylistOptionSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+}
+
