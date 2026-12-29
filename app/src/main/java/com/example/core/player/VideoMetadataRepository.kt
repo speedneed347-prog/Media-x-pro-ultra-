@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Inspects media files using MediaX's existing FFprobe binary when available.
@@ -50,13 +50,26 @@ class VideoMetadataRepository(private val context: Context) {
                 pb.environment()["LD_LIBRARY_PATH"] = if (cur.isBlank()) bins.ldLibraryPath else "${bins.ldLibraryPath}:$cur"
             }
             val proc = pb.start()
-            val finished = proc.waitFor(5, TimeUnit.SECONDS)
+            var outText = ""
+            val outReader = thread(isDaemon = true, name = "mediax-ffprobe-out") {
+                outText = runCatching {
+                    proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }.getOrDefault("")
+            }
+            val errReader = thread(isDaemon = true, name = "mediax-ffprobe-err") {
+                runCatching { proc.errorStream.use { it.readBytes() } }
+            }
+            val finished = EmbeddedPythonBridge.waitForProcessWithTimeout(proc, 5L)
             if (!finished) {
-                proc.destroyForcibly()
+                EmbeddedPythonBridge.destroyProcessCompat(proc)
+                outReader.join(300)
+                errReader.join(300)
                 return@runCatching null
             }
+            outReader.join(500)
+            errReader.join(300)
             if (proc.exitValue() != 0) return@runCatching null
-            proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            outText
         }.getOrNull() ?: return@withContext base
 
         parseFfprobeJson(jsonText, base)

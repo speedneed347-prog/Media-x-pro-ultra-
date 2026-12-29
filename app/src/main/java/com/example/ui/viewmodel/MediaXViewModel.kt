@@ -723,7 +723,8 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 is MediaExtractorService.ExtractResult.EngineBroken -> {
                     // Autonomous self-healing retries transparently when auto-repair is ON!
-                    if (_uiState.value.autoRepairEnabled && _uiState.value.manifest != null) {
+                    val currentManifest = _uiState.value.manifest
+                    if (_uiState.value.autoRepairEnabled && currentManifest != null) {
                         _uiState.update {
                             it.copy(
                                 isAutoHealing = true,
@@ -733,7 +734,7 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                                 ),
                             )
                         }
-                        val manifest = _uiState.value.manifest!!
+                        val manifest = currentManifest
                         val outcome = orchestrator.repairComponent(
                             manifest = manifest,
                             componentId = res.engineId,

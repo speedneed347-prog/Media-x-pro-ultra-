@@ -699,7 +699,11 @@ def _build_format_label(fmt):
     if vcodec == "none" and acodec != "none":
         abr = int(round(float(fmt.get("abr") or fmt.get("tbr") or 0)))
         ac_label = _short_codec_name(acodec)
-        parts = [p for p in [ext, ac_label if ac_label != ext else "", f"{abr}k" if abr > 0 else ""] if p]
+        lang = (fmt.get("language") or "").strip()
+        fid_lower = str(fmt.get("format_id") or "").lower()
+        note_lower = str(fmt.get("format_note") or "").lower()
+        drc = "DRC" if ("drc" in fid_lower or "drc" in note_lower) else ""
+        parts = [p for p in [ext, ac_label if ac_label != ext else "", f"{abr}k" if abr > 0 else "", lang, drc] if p]
         return f"Audio Only ({' '.join(parts)})"
     tier = (
         "8K UHD" if height >= 4320 else
@@ -712,10 +716,12 @@ def _build_format_label(fmt):
         fmt.get("format_note") or "Original"
     )
     fps_suffix = f" {int(round(fps))}fps" if fps and fps > 35 else ""
+    dyn_range = str(fmt.get("dynamic_range") or "").strip().upper()
+    hdr_suffix = f" {dyn_range}" if dyn_range and dyn_range not in ("SDR", "UNKNOWN") else ""
     v_label = _short_codec_name(vcodec)
     codec_part = f" {v_label}" if v_label else ""
     merged = " + Audio" if (vcodec != "none" and acodec == "none") else ""
-    return f"{tier}{fps_suffix} ({ext}{codec_part}{merged})"
+    return f"{tier}{fps_suffix}{hdr_suffix} ({ext}{codec_part}{merged})"
 
 
 def _has_playable_formats(info):
@@ -729,12 +735,30 @@ def _has_playable_formats(info):
         target = entries[0]
     raw_formats = target.get("formats") or []
     return any(
-        f.get("url") and (
+        (f.get("url") or f.get("manifest_url")) and (
             (f.get("vcodec") and f.get("vcodec") != "none")
             or (f.get("acodec") and f.get("acodec") != "none")
         )
         for f in raw_formats
     )
+
+
+def _count_video_formats_and_max_height(info):
+    if not info:
+        return 0, 0
+    target = info
+    if info.get("_type") == "playlist" and info.get("entries"):
+        entries = [e for e in info.get("entries", []) if e]
+        if not entries:
+            return 0, 0
+        target = entries[0]
+    vids = [
+        f for f in (target.get("formats") or [])
+        if (f.get("url") or f.get("manifest_url"))
+        and f.get("vcodec") and f.get("vcodec") != "none"
+    ]
+    max_h = max((int(f.get("height") or 0) for f in vids), default=0)
+    return len(vids), max_h
 
 
 def _extract_playlist_entries(
@@ -888,14 +912,14 @@ def extract_media(
                 "formats": [],
             })
 
-    def _run_extract_attempt(fast_yt=False):
+    def _run_extract_attempt(use_android_vr_fallback=False):
         opts = _base_ytdlp_opts(
             ffmpeg_path=ffmpeg_path,
             quickjs_path=quickjs_path,
-            cookies_file=None if fast_yt else cookies_file,
+            cookies_file=None if use_android_vr_fallback else cookies_file,
             ld_library_path=ld_library_path,
             cache_dir=cache_dir,
-            include_js_runtime=not fast_yt,
+            include_js_runtime=not use_android_vr_fallback,
         )
         opts["skip_download"] = True
         opts["extract_flat"] = False
@@ -905,12 +929,12 @@ def extract_media(
         opts["check_formats"] = False
         opts["writesubtitles"] = False
         opts["writeautomaticsub"] = False
-        opts["socket_timeout"] = 6 if fast_yt else 10
-        opts["retries"] = 0 if fast_yt else 1
-        opts["extractor_retries"] = 0 if fast_yt else 1
+        opts["socket_timeout"] = 10 if use_android_vr_fallback else 20
+        opts["retries"] = 1 if use_android_vr_fallback else 2
+        opts["extractor_retries"] = 1 if use_android_vr_fallback else 2
         opts["fragment_retries"] = 0
         if is_yt:
-            if fast_yt:
+            if use_android_vr_fallback:
                 opts["extractor_args"] = {
                     "youtube": {
                         "player_client": ["android_vr"],
@@ -918,6 +942,8 @@ def extract_media(
                     }
                 }
             else:
+                # Full default multi-client extraction (with QuickJS JS runtime)
+                # returns ALL available resolutions (144p-8K, FPS, HDR, codecs, audio).
                 opts["extractor_args"] = {
                     "youtube": {
                         "skip": ["translated_subs"],
@@ -928,19 +954,38 @@ def extract_media(
 
     try:
         info = None
-        if is_yt:
-            # Fast-path: avoids ~20-35s QuickJS cold-spawn on normal YouTube videos.
-            try:
-                fast_info = _run_extract_attempt(fast_yt=True)
-                if _has_playable_formats(fast_info):
-                    info = fast_info
-            except Exception:
-                info = None
+        primary_exc = None
+        try:
+            full_info = _run_extract_attempt(use_android_vr_fallback=False)
+            if _has_playable_formats(full_info):
+                info = full_info
+        except Exception as exc:
+            primary_exc = exc
+            info = None
 
-        if info is None:
-            info = _run_extract_attempt(fast_yt=False)
+        # On YouTube, fall back to android_vr if full extraction failed, OR supplement
+        # if the primary response returned suspiciously few / low-res video streams.
+        extra_raw_formats = []
+        if is_yt:
+            vid_count, max_h = _count_video_formats_and_max_height(info)
+            if info is None or vid_count <= 2 or max_h <= 360:
+                try:
+                    vr_info = _run_extract_attempt(use_android_vr_fallback=True)
+                    if info is None and _has_playable_formats(vr_info):
+                        info = vr_info
+                    elif info is not None and _has_playable_formats(vr_info):
+                        vr_target = vr_info
+                        if vr_info.get("_type") == "playlist" and vr_info.get("entries"):
+                            vr_entries = [e for e in vr_info.get("entries", []) if e]
+                            if vr_entries:
+                                vr_target = vr_entries[0]
+                        extra_raw_formats = vr_target.get("formats") or []
+                except Exception:
+                    pass
 
         if not info:
+            if primary_exc is not None:
+                raise primary_exc
             return json.dumps({
                 "ok": False,
                 "stage": "Metadata Extraction",
@@ -971,26 +1016,35 @@ def extract_media(
             if not playlist_title:
                 playlist_title = info.get("title")
 
-        raw_formats = target.get("formats") or []
+        raw_formats = list(target.get("formats") or [])
+        if extra_raw_formats:
+            seen_fids = {str(rf.get("format_id") or "") for rf in raw_formats if rf.get("format_id")}
+            for erf in extra_raw_formats:
+                efid = str(erf.get("format_id") or "")
+                if efid and efid not in seen_fids:
+                    raw_formats.append(erf)
+                    seen_fids.add(efid)
+
         has_ffmpeg = bool(ffmpeg_path and os.path.exists(ffmpeg_path))
         formatted = []
         seen_video_keys = set()
 
         video_only_or_muxed = [
             f for f in raw_formats
-            if f.get("vcodec") and f.get("vcodec") != "none" and f.get("url")
+            if f.get("vcodec") and f.get("vcodec") != "none" and (f.get("url") or f.get("manifest_url"))
         ]
         video_only_or_muxed.sort(
             key=lambda f: (
                 int(f.get("height") or 0),
                 int(round(float(f.get("fps") or 0))),
+                1 if str(f.get("dynamic_range") or "").upper() not in ("", "SDR", "UNKNOWN") else 0,
                 1 if (f.get("acodec") and f.get("acodec") != "none") else 0,
                 float(f.get("tbr") or 0),
             ),
             reverse=True,
         )
 
-        # Preserve EVERY distinct resolution, FPS, container, and codec without arbitrary caps.
+        # Preserve EVERY distinct resolution, FPS, HDR dynamic range, container, and codec without arbitrary caps.
         for f in video_only_or_muxed:
             h = int(f.get("height") or 0)
             w = int(f.get("width") or 0)
@@ -998,9 +1052,10 @@ def extract_media(
             fps_key = int(round(fps_val)) if fps_val else 0
             ext_key = (f.get("ext") or "mp4").lower()
             vcodec_short = _short_codec_name(f.get("vcodec"))
+            hdr_key = str(f.get("dynamic_range") or "SDR").strip().upper()
             has_audio = bool(f.get("acodec") and f.get("acodec") != "none")
             needs_merge = (not has_audio) and has_ffmpeg
-            dedup_key = (h, w, fps_key, ext_key, vcodec_short, has_audio, needs_merge)
+            dedup_key = (h, w, fps_key, hdr_key, ext_key, vcodec_short, has_audio, needs_merge)
             if dedup_key in seen_video_keys:
                 continue
             seen_video_keys.add(dedup_key)
@@ -1025,7 +1080,7 @@ def extract_media(
                 "estimated_size_bytes": int(size_bytes) if size_bytes else None,
                 "frame_rate": fps_val,
                 "is_audio_only": False,
-                "download_url": f.get("url") or url,
+                "download_url": f.get("url") or f.get("manifest_url") or url,
                 "protocol": f.get("protocol") or "https",
                 "needs_merge": needs_merge,
                 "source_tag": "yt-dlp + FFmpeg merge" if needs_merge else "yt-dlp direct",
@@ -1035,7 +1090,7 @@ def extract_media(
             f for f in raw_formats
             if (not f.get("vcodec") or f.get("vcodec") == "none")
             and f.get("acodec") and f.get("acodec") != "none"
-            and f.get("url")
+            and (f.get("url") or f.get("manifest_url"))
         ]
         audio_formats.sort(key=lambda f: float(f.get("abr") or f.get("tbr") or 0), reverse=True)
         seen_audio_keys = set()
@@ -1044,7 +1099,11 @@ def extract_media(
             abr_bucket = int(round(abr_val / 16.0)) * 16
             a_ext = (af.get("ext") or "m4a").lower()
             a_codec = _short_codec_name(af.get("acodec"))
-            akey = (a_ext, a_codec, abr_bucket)
+            a_lang = (af.get("language") or "").strip().lower()
+            fid_lower = str(af.get("format_id") or "").lower()
+            note_lower = str(af.get("format_note") or "").lower()
+            a_drc = "drc" if ("drc" in fid_lower or "drc" in note_lower) else ""
+            akey = (a_ext, a_codec, abr_bucket, a_lang, a_drc)
             if akey in seen_audio_keys:
                 continue
             seen_audio_keys.add(akey)
@@ -1064,7 +1123,7 @@ def extract_media(
                 "estimated_size_bytes": int(asize) if asize else None,
                 "frame_rate": None,
                 "is_audio_only": True,
-                "download_url": af.get("url") or url,
+                "download_url": af.get("url") or af.get("manifest_url") or url,
                 "protocol": af.get("protocol") or "https",
                 "needs_merge": False,
                 "source_tag": "yt-dlp audio",

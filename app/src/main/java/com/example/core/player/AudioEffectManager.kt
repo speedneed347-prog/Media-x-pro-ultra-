@@ -4,7 +4,9 @@ import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
+import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +21,7 @@ import kotlin.math.roundToInt
  * Inspects actual device capabilities dynamically and never fabricates support
  * if the hardware/emulator omits an effect or exposes fewer than 10 bands.
  */
+@OptIn(UnstableApi::class)
 class AudioEffectManager {
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null

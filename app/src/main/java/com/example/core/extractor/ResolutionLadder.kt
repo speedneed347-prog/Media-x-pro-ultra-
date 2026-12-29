@@ -157,8 +157,9 @@ object ResolutionLadder {
 
                 // Guarantee strictly decreasing realistic size estimate down the ladder
                 val finalSize = if (rawSize != null && rawSize > 0L) {
-                    val capped = if (previousSizeBytes != null && rawSize >= previousSizeBytes!!) {
-                        (previousSizeBytes!! * 0.72).roundToLong()
+                    val prevSize = previousSizeBytes
+                    val capped = if (prevSize != null && rawSize >= prevSize) {
+                        (prevSize * 0.72).roundToLong()
                     } else {
                         rawSize
                     }
@@ -301,7 +302,7 @@ object ResolutionLadder {
                 if (it.isAudioOnly) "audio_${it.codecs}_${it.bitrateBps ?: 0L}"
                 else "${it.heightPx}x${it.widthPx}_${it.codecs.substringBefore('.')}"
             }
-            .map { (_, group) -> group.maxByOrNull { it.bitrateBps ?: 0L }!! }
+            .mapNotNull { (_, group) -> group.maxByOrNull { it.bitrateBps ?: 0L } }
             .sortedWith(compareByDescending<MediaFormatOption> { it.heightPx }.thenByDescending { it.bitrateBps ?: 0L })
 
         return durationMs to deduped

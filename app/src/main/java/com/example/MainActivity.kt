@@ -439,9 +439,10 @@ private fun MediaXRoot(
             }
 
             // Deterministic step-by-step live repair checklist sheet
-            if (uiState.isRepairRunning && uiState.activeRepairTitle != null) {
+            val activeRepairTitle = uiState.activeRepairTitle
+            if (uiState.isRepairRunning && activeRepairTitle != null) {
                 RepairProgressSheet(
-                    title = uiState.activeRepairTitle!!,
+                    title = activeRepairTitle,
                     steps = uiState.repairSteps,
                 )
             }

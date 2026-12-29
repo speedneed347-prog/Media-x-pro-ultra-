@@ -1,6 +1,8 @@
 package com.example.core.runtime
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -162,6 +164,7 @@ object PythonRuntimeManager {
     var ffmpegInitError: String? = null
         private set
 
+    @SuppressLint("StaticFieldLeak") // Stores context.applicationContext only
     @Volatile
     private var singletonBridge: EmbeddedPythonBridge? = null
 
@@ -497,9 +500,9 @@ class EmbeddedPythonBridge(private val context: Context?) {
         val errReader = thread(isDaemon = true, name = "mediax-probe-err") {
             errStr = readStreamLimited(proc.errorStream)
         }
-        val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+        val finished = waitForProcessWithTimeout(proc, timeoutSec)
         if (!finished) {
-            proc.destroyForcibly()
+            destroyProcessCompat(proc)
             outReader.join(500)
             errReader.join(500)
             return Triple(null, outStr, errStr)
@@ -1000,5 +1003,34 @@ class EmbeddedPythonBridge(private val context: Context?) {
 
     companion object {
         fun getInstance(context: Context): EmbeddedPythonBridge = PythonRuntimeManager.getBridge(context)
+
+        internal fun waitForProcessWithTimeout(proc: Process, timeoutSec: Long): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                return proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+            }
+            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec.coerceAtLeast(1L))
+            while (true) {
+                try {
+                    proc.exitValue()
+                    return true
+                } catch (_: IllegalThreadStateException) {
+                    if (System.nanoTime() >= deadlineNs) return false
+                    try {
+                        Thread.sleep(25L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return false
+                    }
+                }
+            }
+        }
+
+        internal fun destroyProcessCompat(proc: Process) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                proc.destroyForcibly()
+            } else {
+                proc.destroy()
+            }
+        }
     }
 }

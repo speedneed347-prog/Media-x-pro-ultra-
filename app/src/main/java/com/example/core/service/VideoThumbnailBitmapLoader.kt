@@ -65,10 +65,11 @@ class VideoThumbnailBitmapLoader(
     private fun extractLocalArtworkOrFrame(uri: Uri): Bitmap? {
         // First try decoding directly in case it is an actual image file URI
         runCatching {
-            if (uri.scheme == "file" && uri.path != null) {
-                val lower = uri.path!!.lowercase()
+            val filePath = uri.path
+            if (uri.scheme == "file" && filePath != null) {
+                val lower = filePath.lowercase()
                 if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")) {
-                    return BitmapFactory.decodeFile(uri.path)
+                    return BitmapFactory.decodeFile(filePath)
                 }
             }
         }

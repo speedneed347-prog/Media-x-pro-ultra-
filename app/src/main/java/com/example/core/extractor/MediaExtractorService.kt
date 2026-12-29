@@ -602,7 +602,7 @@ class MediaExtractorService(
                     }
                 }
                 pendingInf != null && line.isNotBlank() && !line.startsWith("#") -> {
-                    val attrs = pendingInf!!
+                    val attrs = pendingInf ?: return@forEachIndexed
                     pendingInf = null
                     val variantUrl = resolveUrl(baseUrl, line)
                     val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE).find(attrs)

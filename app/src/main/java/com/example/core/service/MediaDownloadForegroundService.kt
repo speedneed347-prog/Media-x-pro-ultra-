@@ -38,12 +38,7 @@ class MediaDownloadForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    stopForeground(true)
-                }
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 _serviceStatus.value = ForegroundServiceStatus(
                     isRunning = false,
                     title = "",
@@ -88,12 +83,7 @@ class MediaDownloadForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         sendBroadcast(Intent(BROADCAST_CANCEL_DOWNLOAD).setPackage(packageName))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         _serviceStatus.value = ForegroundServiceStatus(
             isRunning = false,
             title = "",

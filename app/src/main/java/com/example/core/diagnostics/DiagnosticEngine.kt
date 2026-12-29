@@ -273,7 +273,7 @@ class DiagnosticEngine(
                     category = DiagnosticCategory.RUNTIME_INIT.name,
                     severity = HealthStatus.CRITICAL.name,
                     issueTitle = "Runtime initialization JSON parse error",
-                    technicalDetail = syntaxError!!,
+                    technicalDetail = syntaxError.orEmpty(),
                     rootCause = "Malformed configuration file prevents clean initialization.",
                     recommendedFix = "Restore verified configuration bundle ${latest.version}.",
                     repairability = Repairability.AUTO_REPAIRABLE.name,

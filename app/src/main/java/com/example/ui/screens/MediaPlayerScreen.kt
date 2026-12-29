@@ -536,7 +536,8 @@ fun MediaPlayerScreen(
         }
 
         // Calm Error Overlay with Retry & Close
-        if (!isInPipMode && state.errorMessage != null) {
+        val errorMessage = state.errorMessage
+        if (!isInPipMode && errorMessage != null) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = Color(0xEE181A1F),
@@ -551,7 +552,7 @@ fun MediaPlayerScreen(
                 ) {
                     Text("Unable to play media", style = MaterialTheme.typography.titleMedium, color = Color.White)
                     Text(
-                        state.errorMessage!!,
+                        errorMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFBDC1C6),
                         textAlign = TextAlign.Center,
@@ -610,21 +611,23 @@ fun MediaPlayerScreen(
                     )
                 }
             }
-            if (doubleTapText != null) {
+            val tapText = doubleTapText
+            if (tapText != null) {
                 Surface(
                     shape = CircleShape,
                     color = Color(0xCC141518),
                     modifier = Modifier.align(Alignment.Center),
                 ) {
                     Text(
-                        text = doubleTapText!!,
+                        text = tapText,
                         style = MaterialTheme.typography.titleLarge,
                         color = VlcAccent,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                     )
                 }
             }
-            if (overlayBadgeText != null) {
+            val badgeText = overlayBadgeText
+            if (badgeText != null) {
                 Surface(
                     shape = CircleShape,
                     color = Color(0xDD141518),
@@ -634,7 +637,7 @@ fun MediaPlayerScreen(
                         .padding(top = 72.dp),
                 ) {
                     Text(
-                        text = overlayBadgeText!!,
+                        text = badgeText,
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

@@ -7,6 +7,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 
+@OptIn(UnstableApi::class)
 class AudioBoostController {
     private var enhancer: LoudnessEnhancer? = null
     private var attachedSessionId: Int = C.AUDIO_SESSION_ID_UNSET

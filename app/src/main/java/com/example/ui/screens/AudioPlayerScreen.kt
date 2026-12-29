@@ -65,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -591,7 +592,7 @@ private fun AudioLibraryBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var tab by remember { mutableStateOf(0) } // 0=Playlists, 1=Favorites, 2=Recent
+    var tab by remember { mutableIntStateOf(0) } // 0=Playlists, 1=Favorites, 2=Recent
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
