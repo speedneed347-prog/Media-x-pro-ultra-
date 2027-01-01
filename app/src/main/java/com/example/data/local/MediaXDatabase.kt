@@ -21,13 +21,19 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoriteTrackEntity::class,
         SavedQueueItemEntity::class,
         EqCustomPresetEntity::class,
+        ArchivedChannelEntity::class,
+        ArchivedTrackEntity::class,
+        ArchiveJobEntity::class,
+        OfflineTrackEntity::class,
+        ArchiveSyncEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class MediaXDatabase : RoomDatabase() {
     abstract fun mediaXDao(): MediaXDao
     abstract fun playerDao(): PlayerDao
+    abstract fun archiveDao(): ArchiveDao
 
     companion object {
         @Volatile
@@ -169,13 +175,126 @@ abstract class MediaXDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `archived_channels` (
+                        `channelId` TEXT NOT NULL,
+                        `channelName` TEXT NOT NULL,
+                        `repositoryName` TEXT NOT NULL,
+                        `repositoryUrl` TEXT NOT NULL,
+                        `trackCount` INTEGER NOT NULL,
+                        `lastSyncedAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`channelId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `archived_tracks` (
+                        `videoId` TEXT NOT NULL,
+                        `channelId` TEXT NOT NULL,
+                        `channelName` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `originalUrl` TEXT NOT NULL,
+                        `audioUrl` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `metadataUrl` TEXT,
+                        `durationSec` INTEGER NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `format` TEXT NOT NULL,
+                        `codec` TEXT NOT NULL,
+                        `bitrateKbps` INTEGER NOT NULL,
+                        `sha256Hash` TEXT NOT NULL,
+                        `archiveStatus` TEXT NOT NULL,
+                        `isOnlineAvailable` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_archived_tracks_channelId` ON `archived_tracks` (`channelId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_archived_tracks_archiveStatus` ON `archived_tracks` (`archiveStatus`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `archive_jobs` (
+                        `videoId` TEXT NOT NULL,
+                        `channelId` TEXT NOT NULL,
+                        `channelName` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `originalUrl` TEXT NOT NULL,
+                        `sourceVideoPath` TEXT NOT NULL,
+                        `thumbnailSourceUrl` TEXT,
+                        `durationSec` INTEGER NOT NULL,
+                        `qualityPreset` TEXT NOT NULL,
+                        `state` TEXT NOT NULL,
+                        `localAudioPath` TEXT,
+                        `localThumbnailPath` TEXT,
+                        `localMetadataPath` TEXT,
+                        `localAudioSizeBytes` INTEGER NOT NULL,
+                        `localAudioSha256` TEXT,
+                        `repositoryName` TEXT,
+                        `repositoryUrl` TEXT,
+                        `audioUrl` TEXT,
+                        `thumbnailUrl` TEXT,
+                        `metadataUrl` TEXT,
+                        `audioUploaded` INTEGER NOT NULL,
+                        `thumbnailUploaded` INTEGER NOT NULL,
+                        `metadataUploaded` INTEGER NOT NULL,
+                        `indexUpdated` INTEGER NOT NULL,
+                        `firebaseSynced` INTEGER NOT NULL,
+                        `retryCount` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `userAuthorizedPublic` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_archive_jobs_state` ON `archive_jobs` (`state`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_archive_jobs_channelId` ON `archive_jobs` (`channelId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `offline_tracks` (
+                        `videoId` TEXT NOT NULL,
+                        `channelId` TEXT NOT NULL,
+                        `localFilePath` TEXT NOT NULL,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `sha256Hash` TEXT NOT NULL,
+                        `downloadedAt` INTEGER NOT NULL,
+                        `verified` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_offline_tracks_channelId` ON `offline_tracks` (`channelId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `archive_sync_state` (
+                        `id` TEXT NOT NULL,
+                        `lastSyncedAt` INTEGER NOT NULL,
+                        `lastSyncCursor` TEXT,
+                        `lastError` TEXT,
+                        `syncedTrackCount` INTEGER NOT NULL,
+                        `syncedChannelCount` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): MediaXDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     MediaXDatabase::class.java,
                     "mediax_local_telemetry.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
             }
         }
     }

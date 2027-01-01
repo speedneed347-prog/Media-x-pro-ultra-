@@ -162,6 +162,7 @@ fun RepairCenterScreen(
     onInstallOptionalEngine: (String) -> Unit = {},
     onOpenDeviceValidation: () -> Unit = {},
     onUpdatePlaylistAudioSettings: ((PlaylistAudioSettings) -> PlaylistAudioSettings) -> Unit = {},
+    archiveSettingsSection: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -590,6 +591,15 @@ fun RepairCenterScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (archiveSettingsSection != null) {
+                    item {
+                        SettingsSectionLabel("Audio Archive (Cloud Music Library)")
+                    }
+                    item {
+                        archiveSettingsSection()
                     }
                 }
 

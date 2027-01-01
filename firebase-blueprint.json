@@ -1,0 +1,93 @@
+{
+  "entities": {
+    "ArchiveChannel": {
+      "title": "ArchiveChannel",
+      "description": "Public audio archive channel catalogue entry managed exclusively by the backend service.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string", "description": "YouTube channel ID" },
+        "channelName": { "type": "string", "description": "YouTube channel display name" },
+        "repositoryName": { "type": "string", "description": "GitHub repository name" },
+        "repositoryUrl": { "type": "string", "description": "Public GitHub repository HTTPS URL" },
+        "trackCount": { "type": "integer", "description": "Total archived tracks in repository" },
+        "lastSyncedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last sync" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update" }
+      },
+      "required": ["channelId", "channelName", "repositoryName", "repositoryUrl", "trackCount", "createdAt", "updatedAt"]
+    },
+    "ArchiveTrack": {
+      "title": "ArchiveTrack",
+      "description": "Public audio archive track catalogue entry managed exclusively by the backend service.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string", "description": "YouTube video ID" },
+        "channelId": { "type": "string", "description": "Owning YouTube channel ID" },
+        "channelName": { "type": "string", "description": "Owning YouTube channel display name" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the original uploader; enforced server-side so other users cannot overwrite this track" },
+        "title": { "type": "string", "description": "Track title" },
+        "originalUrl": { "type": "string", "description": "Original YouTube HTTPS URL" },
+        "audioUrl": { "type": "string", "description": "Public raw GitHub HTTPS audio URL" },
+        "thumbnailUrl": { "type": "string", "description": "Public raw GitHub HTTPS thumbnail URL" },
+        "metadataUrl": { "type": "string", "description": "Public raw GitHub HTTPS Markdown metadata URL" },
+        "durationSec": { "type": "integer", "description": "Duration in seconds" },
+        "fileSizeBytes": { "type": "integer", "description": "Encoded audio file size in bytes" },
+        "format": { "type": "string", "description": "Container format (e.g., m4a)" },
+        "codec": { "type": "string", "description": "Audio codec (e.g., AAC-LC)" },
+        "bitrateKbps": { "type": "integer", "description": "Audio bitrate in kbps" },
+        "sha256Hash": { "type": "string", "description": "SHA-256 content hash" },
+        "archiveStatus": { "type": "string", "enum": ["completed", "pending", "failed"], "description": "Catalogue status" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update" }
+      },
+      "required": ["videoId", "channelId", "channelName", "title", "audioUrl", "durationSec", "fileSizeBytes", "format", "archiveStatus", "createdAt", "updatedAt"]
+    },
+    "UserArchiveJob": {
+      "title": "UserArchiveJob",
+      "description": "Per-user archive job status record owned strictly by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "videoId": { "type": "string", "description": "YouTube video ID" },
+        "channelId": { "type": "string", "description": "YouTube channel ID" },
+        "channelName": { "type": "string", "description": "YouTube channel name" },
+        "title": { "type": "string", "description": "Track title" },
+        "originalUrl": { "type": "string", "description": "Original YouTube URL" },
+        "state": {
+          "type": "string",
+          "enum": [
+            "PENDING", "EXTRACTING", "ENCODING", "WAITING_FOR_NETWORK",
+            "CREATING_REPOSITORY", "UPLOADING_AUDIO", "UPLOADING_THUMBNAIL",
+            "UPLOADING_METADATA", "SYNCING_LIBRARY", "COMPLETED", "FAILED", "CANCELLED"
+          ],
+          "description": "Current archive workflow state"
+        },
+        "qualityPreset": { "type": "string", "enum": ["EFFICIENT", "BALANCED", "ORIGINAL"], "description": "Audio encoding quality" },
+        "repositoryName": { "type": "string", "description": "GitHub repository name" },
+        "repositoryUrl": { "type": "string", "description": "GitHub repository HTTPS URL" },
+        "audioUrl": { "type": "string", "description": "Uploaded audio HTTPS URL" },
+        "thumbnailUrl": { "type": "string", "description": "Uploaded thumbnail HTTPS URL" },
+        "metadataUrl": { "type": "string", "description": "Uploaded metadata HTTPS URL" },
+        "lastError": { "type": "string", "description": "Last failure message" },
+        "publicAuthorized": { "type": "boolean", "description": "User confirmed public redistribution rights" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update" }
+      },
+      "required": ["userId", "videoId", "channelId", "channelName", "title", "state", "qualityPreset", "publicAuthorized", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/audio_archive_channels/{channelId}": {
+      "schema": { "$ref": "#/entities/ArchiveChannel" },
+      "description": "Central public audio archive channel catalogue. Readable by signed-in users; written only by trusted backend Admin SDK."
+    },
+    "/audio_archive_tracks/{videoId}": {
+      "schema": { "$ref": "#/entities/ArchiveTrack" },
+      "description": "Central public audio archive track catalogue. Readable by signed-in users; written only by trusted backend Admin SDK."
+    },
+    "/users/{userId}/archive_jobs/{videoId}": {
+      "schema": { "$ref": "#/entities/UserArchiveJob" },
+      "description": "Per-user audio archive workflow status records isolated strictly by userId."
+    }
+  }
+}

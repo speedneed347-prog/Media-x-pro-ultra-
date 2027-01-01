@@ -51,9 +51,12 @@ import com.example.core.player.PlaybackController
 import com.example.core.player.PlayerMediaRequest
 import com.example.core.player.PlayerMode
 import com.example.core.service.AudioPlaybackService
+import com.example.ui.components.ArchivePublicConsentDialog
+import com.example.ui.components.AudioArchiveSettingsCard
 import com.example.ui.components.RepairConfirmationSheet
 import com.example.ui.components.RepairProgressSheet
 import com.example.ui.components.SetupConsentDialog
+import com.example.ui.screens.AudioArchiveLibraryScreen
 import com.example.ui.screens.DeviceValidationScreen
 import com.example.ui.screens.EngineDetailScreen
 import com.example.ui.screens.EqualizerBottomSheet
@@ -64,6 +67,7 @@ import com.example.ui.screens.MiniAudioPlayerBar
 import com.example.ui.screens.PlayerSettingsScreen
 import com.example.ui.screens.RepairCenterScreen
 import com.example.ui.theme.MediaXTheme
+import com.example.ui.viewmodel.AudioArchiveViewModel
 import com.example.ui.viewmodel.MediaXViewModel
 import com.example.ui.viewmodel.PlayerViewModel
 import java.io.File
@@ -209,11 +213,18 @@ private fun MediaXRoot(
     onSyncPipParams: () -> Unit,
     viewModel: MediaXViewModel = viewModel(),
     playerViewModel: PlayerViewModel = viewModel(),
+    archiveViewModel: AudioArchiveViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val reports by viewModel.diagnosticReports.collectAsStateWithLifecycle()
     val history by viewModel.repairHistory.collectAsStateWithLifecycle()
     val downloadedMedia by viewModel.downloadedMedia.collectAsStateWithLifecycle()
+
+    val archiveUiState by archiveViewModel.uiState.collectAsStateWithLifecycle()
+    val archiveTracks by archiveViewModel.libraryTracks.collectAsStateWithLifecycle()
+    val archiveChannels by archiveViewModel.channels.collectAsStateWithLifecycle()
+    val archiveJobs by archiveViewModel.jobs.collectAsStateWithLifecycle()
+    val archiveSyncState by archiveViewModel.syncState.collectAsStateWithLifecycle()
 
     val playbackState by playerViewModel.playbackState.collectAsStateWithLifecycle()
     val effectState by playerViewModel.effectState.collectAsStateWithLifecycle()
@@ -226,6 +237,7 @@ private fun MediaXRoot(
 
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var showPlayerSettings by remember { mutableStateOf(false) }
+    var showArchiveLibrary by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -235,6 +247,14 @@ private fun MediaXRoot(
         if (msg != null) {
             snackbarHostState.showSnackbar(msg)
             viewModel.clearBanner()
+        }
+    }
+
+    LaunchedEffect(archiveUiState.statusBanner) {
+        val msg = archiveUiState.statusBanner
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            archiveViewModel.clearBanner()
         }
     }
 
@@ -299,6 +319,7 @@ private fun MediaXRoot(
                     uiState.selectedEngineId != null -> "detail"
                     uiState.showDeviceValidation -> "device_validation"
                     uiState.showRepairCenter -> "repair_center"
+                    showArchiveLibrary -> "archive_library"
                     else -> "home"
                 }
 
@@ -377,6 +398,49 @@ private fun MediaXRoot(
                             onInstallOptionalEngine = viewModel::installOptionalEngine,
                             onOpenDeviceValidation = viewModel::openDeviceValidation,
                             onUpdatePlaylistAudioSettings = viewModel::updatePlaylistAudioSettings,
+                            archiveSettingsSection = {
+                                AudioArchiveSettingsCard(
+                                    uiState = archiveUiState,
+                                    onRequestEnable = archiveViewModel::requestEnableArchive,
+                                    onUpdateSettings = archiveViewModel::updateSettings,
+                                    onCheckBackend = archiveViewModel::checkBackendHealth,
+                                    onSignInWithGoogle = { archiveViewModel.signInWithGoogle(context) },
+                                    onSignOut = { archiveViewModel.signOut(context) },
+                                    onRetryFailedUploads = archiveViewModel::retryAllFailedJobs,
+                                    onOpenArchiveLibrary = {
+                                        viewModel.closeRepairCenter()
+                                        showArchiveLibrary = true
+                                    },
+                                )
+                            },
+                        )
+
+                        "archive_library" -> AudioArchiveLibraryScreen(
+                            uiState = archiveUiState,
+                            tracks = archiveTracks,
+                            channels = archiveChannels,
+                            jobs = archiveJobs,
+                            syncState = archiveSyncState,
+                            onBack = { showArchiveLibrary = false },
+                            onOpenSettings = {
+                                showArchiveLibrary = false
+                                viewModel.openRepairCenter()
+                            },
+                            onSelectTab = archiveViewModel::selectTab,
+                            onSelectChannel = archiveViewModel::selectChannel,
+                            onSearchQueryChange = archiveViewModel::updateSearchQuery,
+                            onRefresh = { archiveViewModel.syncLibraryNow(forceFull = false) },
+                            onSignInWithGoogle = { archiveViewModel.signInWithGoogle(context) },
+                            onPlayTrack = { track, queue ->
+                                val req = archiveViewModel.buildPlayerRequest(track)
+                                val mappedQueue = queue.map { archiveViewModel.buildPlayerRequest(it) }
+                                playerViewModel.openMedia(req, queue = mappedQueue, openAsAudio = true)
+                            },
+                            onDownloadOffline = archiveViewModel::downloadTrackForOffline,
+                            onDeleteOffline = archiveViewModel::deleteOfflineCopy,
+                            onRetryJob = archiveViewModel::retryJob,
+                            onCancelJob = archiveViewModel::cancelJob,
+                            onLoadMore = archiveViewModel::loadMore,
                         )
 
                         else -> ExtractScreen(
@@ -399,6 +463,8 @@ private fun MediaXRoot(
                             onDismissHttpDiagnostic = viewModel::clearHttpDiagnostic,
                             onReportCopied = viewModel::notifyReportCopied,
                             onDownloadPlaylistAudio = viewModel::startPlaylistAudioDownload,
+                            onOpenArchiveLibrary = { showArchiveLibrary = true },
+                            archiveEnabled = archiveUiState.settings.enabled,
                         )
                     }
                 }
@@ -454,6 +520,14 @@ private fun MediaXRoot(
                     plan = setupPlan,
                     onAllowAndContinue = viewModel::acceptSetupConsent,
                     onNotNow = viewModel::declineSetupConsent,
+                )
+            }
+
+            // Explicit public-repository consent disclosure for Audio Archive
+            if (archiveUiState.showPublicConsentDialog) {
+                ArchivePublicConsentDialog(
+                    onAccept = archiveViewModel::acceptPublicConsentAndEnable,
+                    onDecline = archiveViewModel::dismissPublicConsentDialog,
                 )
             }
 

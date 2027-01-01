@@ -968,6 +968,9 @@ class EmbeddedPythonBridge(private val context: Context?) {
                 hasPlaylistParam = root.optBoolean("has_playlist_param", false),
                 subtitles = subs,
                 engineVersion = engineVer,
+                channelId = root.optString("channel_id").takeIf { it.isNotBlank() && it != "null" },
+                channelName = root.optString("channel_name").takeIf { it.isNotBlank() && it != "null" },
+                videoId = root.optString("video_id").takeIf { it.isNotBlank() && it != "null" },
             ),
         )
     }

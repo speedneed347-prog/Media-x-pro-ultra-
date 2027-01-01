@@ -154,6 +154,8 @@ fun ExtractScreen(
     onDismissHttpDiagnostic: () -> Unit,
     onReportCopied: () -> Unit,
     onDownloadPlaylistAudio: (ExtractedMedia, List<PlaylistTrackItem>) -> Unit = { _, _ -> },
+    onOpenArchiveLibrary: () -> Unit = {},
+    archiveEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -266,6 +268,22 @@ fun ExtractScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onOpenArchiveLibrary,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("open_archive_library_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.LibraryMusic,
+                            contentDescription = "Open Audio Archive Library",
+                            tint = if (archiveEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     IconButton(
                         onClick = onOpenRepairCenter,
                         modifier = Modifier

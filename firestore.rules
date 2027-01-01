@@ -1,0 +1,127 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string && url.size() <= 1024 && url.matches('^https://.*$');
+    }
+
+    function isValidArchiveState(state) {
+      return state in [
+        'PENDING',
+        'EXTRACTING',
+        'ENCODING',
+        'WAITING_FOR_NETWORK',
+        'CREATING_REPOSITORY',
+        'UPLOADING_AUDIO',
+        'UPLOADING_THUMBNAIL',
+        'UPLOADING_METADATA',
+        'SYNCING_LIBRARY',
+        'COMPLETED',
+        'FAILED',
+        'CANCELLED'
+      ];
+    }
+
+    function isValidQualityPreset(preset) {
+      return preset in ['EFFICIENT', 'BALANCED', 'ORIGINAL'];
+    }
+
+    function isValidUserArchiveJob(data, ownerUid, docVideoId) {
+      return data.userId is string && data.userId == ownerUid &&
+             data.videoId is string && data.videoId == docVideoId && data.videoId.size() >= 1 && data.videoId.size() <= 64 &&
+             data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 128 &&
+             data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 200 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             isValidArchiveState(data.state) &&
+             isValidQualityPreset(data.qualityPreset) &&
+             data.publicAuthorized is bool &&
+             (!('originalUrl' in data) || isValidHttpsUrl(data.originalUrl)) &&
+             (!('repositoryName' in data) || (data.repositoryName is string && data.repositoryName.size() <= 120)) &&
+             (!('repositoryUrl' in data) || isValidHttpsUrl(data.repositoryUrl)) &&
+             (!('audioUrl' in data) || isValidHttpsUrl(data.audioUrl)) &&
+             (!('thumbnailUrl' in data) || isValidHttpsUrl(data.thumbnailUrl)) &&
+             (!('metadataUrl' in data) || isValidHttpsUrl(data.metadataUrl)) &&
+             (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 1000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Central public audio archive channel catalogue:
+    // Signed-in users may read; only trusted server-side Admin SDK (Cloud Functions) may write.
+    match /audio_archive_channels/{channelId} {
+      allow get: if isSignedIn() && isValidId(channelId);
+      allow list: if isSignedIn() && resource.data.channelId is string;
+      allow create, update, delete: if false;
+    }
+
+    // Central public audio archive track catalogue:
+    // Signed-in users may read completed tracks; only trusted server-side Admin SDK may write.
+    match /audio_archive_tracks/{videoId} {
+      allow get: if isSignedIn() && isValidId(videoId) && resource.data.archiveStatus == 'completed';
+      allow list: if isSignedIn() && resource.data.archiveStatus == 'completed';
+      allow create, update, delete: if false;
+    }
+
+    // Per-user audio archive workflow jobs: strictly owner-isolated.
+    match /users/{userId}/archive_jobs/{videoId} {
+      allow get: if isOwner(userId) && isValidId(videoId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'videoId', 'channelId', 'channelName', 'title',
+                         'state', 'qualityPreset', 'publicAuthorized', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'videoId', 'channelId', 'channelName', 'title',
+                         'originalUrl', 'state', 'qualityPreset', 'repositoryName',
+                         'repositoryUrl', 'audioUrl', 'thumbnailUrl', 'metadataUrl',
+                         'lastError', 'publicAuthorized', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserArchiveJob(incoming(), userId, videoId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(videoId) &&
+                       isValidUserArchiveJob(incoming(), userId, videoId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().videoId == existing().videoId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'channelId', 'channelName', 'title', 'originalUrl',
+                         'state', 'qualityPreset', 'repositoryName', 'repositoryUrl',
+                         'audioUrl', 'thumbnailUrl', 'metadataUrl', 'lastError',
+                         'publicAuthorized', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(videoId);
+    }
+  }
+}

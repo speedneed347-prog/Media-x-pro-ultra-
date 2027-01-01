@@ -61,6 +61,9 @@ data class ExtractedMedia(
     val hasPlaylistParam: Boolean = false,
     val subtitles: List<String> = emptyList(),
     val engineVersion: String? = null,
+    val channelId: String? = null,
+    val channelName: String? = null,
+    val videoId: String? = null,
 )
 
 sealed interface ExtractionState {

@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.archive.ArchiveScheduler
 import com.example.core.diagnostics.DeviceValidationRunner
 import com.example.core.diagnostics.DeviceValidationState
 import com.example.core.diagnostics.DiagnosticEngine
@@ -1146,6 +1147,20 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     refreshStorageOnly()
+                    // Non-blocking additive hook: never fails or slows the original download.
+                    runCatching {
+                        ArchiveScheduler.enqueueAutoArchiveIfEligible(
+                            context = appCtx,
+                            sourceUrl = success.media.sourceUrl,
+                            title = success.media.title,
+                            sourceVideoPath = finalState.savedFilePath,
+                            thumbnailUrl = success.media.thumbnailUrl,
+                            durationMs = success.media.durationMs,
+                            extractedChannelId = success.media.channelId,
+                            extractedChannelName = success.media.channelName,
+                            extractedVideoId = success.media.videoId,
+                        )
+                    }
                 } else if (finalState.status == DownloadTaskStatus.FAILED) {
                     val diag = finalState.diagnosticReport
                     if (diag != null) {
